@@ -336,7 +336,7 @@ Limits:
 - A crash, a kill or a power cut loses what wasn't saved. Phase 18 adds drafts.
 - Notes over 1 MB aren't opened. A letter typed into 200 kB took 12 ms headless.
 - Tabs, line ends from Windows and letters that the font lacks don't show, but stay in the file.
-- No subfolders, and no renaming or deleting.
+- No subfolders, and no renaming or deleting. Phase 19 adds the last two.
 - No Ctrl-S. Phase 18 adds it.
 
 ## Phase 18: Ctrl-S and drafts. Done headless and in QEMU, not yet on hardware
@@ -359,6 +359,22 @@ Limits:
 - An empty lock file, `..draft-1.lock`, stays in the folder.
 - If several programs crashed at once, each start brings back one draft.
 - Undo doesn't go back to before a crash.
+
+## Phase 19: renaming and deleting notes. Done headless and in QEMU, not yet on hardware
+
+- The Open dialog has Rename and Delete for the note picked in it. Afterwards it shows the list again.
+- Rename begins with the old name, and Enter accepts the new one. It never replaces another note, and says so in the dialog. The open note goes on under its new name, with whatever isn't saved.
+- Delete asks first. If the note is open, the page is empty then; changes that weren't saved stay as a new note.
+- Of a link, only the link is renamed or deleted.
+
+Headless: the random test renames and deletes, too, and still never loses unsaved text without "Don't save". In QEMU 8.2, the lane `filing` does both by touch and looks at the files.
+
+Limits:
+
+- A deleted note is gone: there is no trash.
+- Another program that makes a note of the new name at the very moment of renaming would lose it.
+- `notes` running twice doesn't tell the other one. Saving there makes the file anew under its old name.
+- With no note picked, Rename, Delete and Open do nothing.
 
 ## Known limits today
 

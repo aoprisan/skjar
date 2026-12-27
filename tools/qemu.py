@@ -983,7 +983,7 @@ def writing(t):
 
 
 def filing(t):
-    """Notes in files: saved, opened, not lost by mistake, and not written over another program's work."""
+    """Notes in files: saved, opened, renamed, deleted, not lost by mistake, and not written over another program's work."""
     size = SIZES[filing]
     finger = fingers(t, size)
     done = []
@@ -1004,8 +1004,8 @@ def filing(t):
         t.g.press(name)
         done.append(word)
 
-    def holds(what, text):
-        got = t.g.sh(f"cat {NOTES}/list.txt; echo .")
+    def holds(what, text, name="list"):
+        got = t.g.sh(f"cat {NOTES}/{name}.txt; echo .")
         t.check(f"{what}: {got!r}", got.replace("\r", "") == f"{text}.\n")
 
     page, new, load, save = (300, 200), (432, 46), (508, 46), (585, 46)
@@ -1029,23 +1029,46 @@ def filing(t):
     # Don't save. Then the first of the list.
     tap(400, 178)
     t.sees("the notes there are", frame("filing4"))
-    tap(250, 120)
-    tap(398, 284)
+    tap(250, 106)
+    tap(398, 298)
     t.logs("Open brings the note back", "opened list.")
     t.sees("on the screen, too", frame("filing5"))
+    tap(*load)
+    tap(240, 240)
+    tap(460, 158)
+    types("2")
+    t.sees("renaming begins with the old name", frame("filing6"))
+    key("ret", "enter")
+    t.logs("Enter renames it", "renamed list to list2.")
+    holds("the file has moved", "milk", "list2")
+    t.sees("the list shows it, picked", frame("filing7"))
+    tap(398, 240)
+    t.sees("deleting asks first", frame("filing8"))
+    key("esc", "escape")
+    t.sees("Escape goes back to the list", frame("filing9"))
+    key("esc", "escape")
+    t.sees("and then to the page, with the new name", frame("filing10"))
     # What another program does isn't in the headless runs, so only files from here on.
-    t.g.sh(f"printf tea > {NOTES}/list.txt")
+    t.g.sh(f"printf tea > {NOTES}/list2.txt")
     tap(300, 150)
     t.g.type("x")
     t.g.press("shift", "tab")
     t.g.press("ret")
     time.sleep(1)
-    holds("another program's change isn't written over", "tea")
+    holds("another program's change isn't written over", "tea", "list2")
     t.g.press("tab")
     t.g.press("ret")
-    t.logs("unless told to", "saved list.")
-    got = t.g.sh(f"cat {NOTES}/list.txt; echo .")
+    t.logs("unless told to", "saved list2.")
+    got = t.g.sh(f"cat {NOTES}/list2.txt; echo .")
     t.check(f"then it is: {got!r}", "x" in got and "milk" in got.replace("x", ""))
+    # Open, Delete, Delete.
+    for at in (load, (398, 240), (398, 219)):
+        finger(0, "begin", at)
+        finger(0, "end")
+    t.logs("a note is deleted", "deleted list2.")
+    got = t.g.sh(f"ls {NOTES}; echo .")
+    t.check(f"its file is gone: {got!r}", ".txt" not in got)
+    t.g.press("esc")
     t.g.press("esc")
     t.ended(0)
     t.back("after Escape")

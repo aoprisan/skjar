@@ -5,17 +5,18 @@ namespace notes
     Wrote { text: str }, New, Open, Save, Leave
     /// In the dialogs.
     Named { name: str }, Name, Replace, Other, Keep, Discard, Pick { at: u64 }, Load, Cancel
+    Rename, NewName, Delete, Gone
     /// What became of a job.
-    Listed { names: Vec<str> }, Loaded { name: str, text: str }, Saved { name: str, text: str }, Taken { name: str }, Failed { why: str }
+    Listed { names: Vec<str> }, Loaded { name: str, text: str }, Saved { name: str, text: str }, Taken { name: str }, Renamed { from: str, to: str }, Deleted { name: str }, Failed { why: str }
     /// There was a draft when the program started.
     Back { draft: Draft }
 }
 
 /// `old` is what the file should hold, or `.None` if there should be none. `sure` replaces it anyway.
-@derive(Eq, Show) enum Job { List, Load { name: str }, Save { name: str, text: str, old: Option<str>, sure: bool }, Leave }
+@derive(Eq, Show) enum Job { List, Load { name: str }, Save { name: str, text: str, old: Option<str>, sure: bool }, Rename { from: str, to: str }, Delete { name: str }, Leave }
 
 /// The dialog that is open.
-@derive(Copy, Eq, Show) enum Ask { None, Back, Name, Replace, Lose, Open, Trouble }
+@derive(Copy, Eq, Show) enum Ask { None, Back, Name, Replace, Lose, Open, Rename, Delete, Trouble }
 
 /// What goes on once the text is saved or given up.
 @derive(Copy, Eq, Show) enum Next { Stay, New, Open, Leave }
@@ -30,6 +31,8 @@ namespace notes
     typed: str = "", why: str = ""
     /// No draft could be written.
     bare: bool = false
+    /// The note to rename or delete, and then the one to pick in the list.
+    target: str = ""
     names: Vec<str> = [], picked: Option<u64> = .None
 }
 
@@ -86,10 +89,34 @@ fn draw(s: State, folder: str, mut v: skjar.View<Msg>) {
         .Open => v.dialog("ask-open", look, .Some(.Cancel)) { mut v =>
             v.label("open-title", "Open", .Title)
             if s.names.is_empty() { v.text("open-none", "There are no notes in $folder yet.") }
-            else { v.list("open-list", .Fill, .Px { n: 150 }, s.names, s.picked, { at => .Pick { at } }) }
+            else { v.list("open-list", .Fill, .Px { n: 120 }, s.names, s.picked, { at => .Pick { at } }) }
+            if !s.names.is_empty() {
+                v.row("open-more", half) { mut v =>
+                    v.tile("open-rename", .Fill, .Fit, "Rename", .Rename)
+                    v.tile("open-delete", .Fill, .Fit, "Delete", .Delete)
+                }
+            }
             v.row("open-row", half) { mut v =>
                 v.tile("open-no", .Fill, .Fit, "Cancel", .Cancel)
                 if !s.names.is_empty() { v.tile("open-yes", .Fill, .Fit, "Open", .Load) }
+            }
+        }
+        .Rename => v.dialog("ask-rename", look, .Some(.Cancel)) { mut v =>
+            v.label("rename-title", "Rename", .Title)
+            v.input("rename", .Fill, s.typed, { move name => .Named { name: move name } }, "Name")
+            v.on_enter(.NewName)
+            v.text("rename-why", if s.why != "" { s.why.clone() } else { "Until now \"${s.target}\"" }, .Small)
+            v.row("rename-row", half) { mut v =>
+                v.tile("rename-no", .Fill, .Fit, "Cancel", .Cancel)
+                v.tile("rename-yes", .Fill, .Fit, "Rename", .NewName)
+            }
+        }
+        .Delete => v.dialog("ask-delete", look, .Some(.Cancel)) { mut v =>
+            v.label("delete-title", "Delete it?", .Title)
+            v.text("delete-text", "\"${s.target}\" can't be brought back then.")
+            v.row("delete-row", half) { mut v =>
+                v.tile("delete-no", .Fill, .Fit, "Keep", .Cancel)
+                v.tile("delete-yes", .Fill, .Fit, "Delete", .Gone)
             }
         }
         .Trouble => v.dialog("trouble", look, .Some(.Cancel)) { mut v =>
@@ -109,6 +136,8 @@ fn wrong_with(name: str) -> Option<str> {
     if name.len() > 200 { return .Some("This name is too long.") }
     .None
 }
+
+priv fn chosen(s: State) -> Option<str> { match s.picked { .Some(at) if at < s.names.len() => .Some(s.names[at].clone()), _ => .None } }
 
 priv fn save(mut s: State, name: str, sure: bool) -> Option<Job> {
     let old: Option<str> = if name == s.name { .Some(s.saved.clone()) } else { .None }
@@ -163,20 +192,62 @@ fn update(mut s: State, m: Msg) -> Option<Job> {
         }
         .Replace => save(mut s, s.typed.clone(), true)
         .Other => { s.why = ""; s.ask = .Name; .None }
-        .Cancel => { s.ask = .None; s.next = .Stay; .None }
+        .Cancel => {
+            // These two come from the list, and go back to it.
+            let back = s.ask == .Rename || s.ask == .Delete
+            s.ask = .None
+            s.next = .Stay
+            if back { .Some(.List) } else { .None }
+        }
         .Pick { at } => { s.picked = .Some(at); .None }
-        .Load => match s.picked { .Some(at) if at < s.names.len() => .Some(.Load { name: s.names[at].clone() }), _ => .None }
+        .Load => match chosen(s) { .Some(name) => .Some(.Load { name }), .None => .None }
+        .Rename => {
+            let .Some(name) = chosen(s) else { return .None }
+            s.target = name.clone()
+            s.typed = name
+            s.why = ""
+            s.ask = .Rename
+            .None
+        }
+        .NewName => {
+            s.typed = s.typed.trim().clone()
+            if wrong_with(s.typed) is .Some(why) { s.why = why.clone(); return .None }
+            if s.typed == s.target { s.ask = .None; return .Some(.List) }
+            .Some(.Rename { from: s.target.clone(), to: s.typed.clone() })
+        }
+        .Delete => {
+            let .Some(name) = chosen(s) else { return .None }
+            s.target = name
+            s.ask = .Delete
+            .None
+        }
+        .Gone => .Some(.Delete { name: s.target.clone() })
         .Listed { names } => {
             s.names = names.clone()
             s.picked = .None
+            let target = std.mem.replace(mut s.target, "")
             for i in 0..s.names.len() { if s.names[i] == s.name { s.picked = .Some(i) } }
+            for i in 0..s.names.len() { if s.names[i] == target { s.picked = .Some(i) } }
             s.next = .Stay
             s.ask = .Open
             .None
         }
         .Loaded { name, text } => { s = State { name: name.clone(), text: text.clone(), saved: text.clone(), count: s.count + 1, bare: s.bare }; .None }
         .Saved { name, text } => { s.name = name.clone(); s.saved = text.clone(); go_on(mut s) }
-        .Taken { name } => { s.typed = name.clone(); s.ask = .Replace; .None }
+        .Renamed { from, to } => {
+            if s.name == from { s.name = to.clone() }
+            s.target = to.clone()
+            .Some(.List)
+        }
+        .Deleted { name } => {
+            if s.name == name {
+                // What isn't in the file was never meant by that, so it stays, as a new note.
+                if s.is_unsaved() { s.name = ""; s.saved = "" } else { s = State { count: s.count + 1, bare: s.bare } }
+            }
+            s.target = ""
+            .Some(.List)
+        }
+        .Taken { name } => if s.ask == .Rename { s.why = "There is a note \"$name\" already."; .None } else { s.typed = name.clone(); s.ask = .Replace; .None }
         .Failed { why } => { s.why = why.clone(); s.next = .Stay; s.ask = .Trouble; .None }
         .Back { draft } => { s = State { name: draft.name.clone(), text: draft.text.clone(), saved: draft.saved.clone(), count: s.count + 1, bare: s.bare, ask: .Back }; .None }
     }

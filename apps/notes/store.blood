@@ -12,6 +12,8 @@ fn perform(folder: str, job: Job) -> Option<Msg> needs { std.sys.Fs } {
         .Leave => .None
         .List => .Some(list(folder))
         .Load { name } => .Some(load(folder, name))
+        .Rename { from, to } => .Some(rename(folder, from, to))
+        .Delete { name } => .Some(delete(folder, name))
         .Save { name, text, old, sure } => .Some(store(folder, name, text, old, sure))
     }
 }
@@ -61,6 +63,24 @@ priv fn store(folder: str, name: str, text: str, old: Option<str>, sure: bool) -
     // Whole or not at all, and on the disk when it returns.
     std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't save \"$name\": ${kind.message()}." } }
     .Saved { name: name.clone(), text: text.clone() }
+}
+
+/// Never over another note. Of a link, the link itself is renamed.
+priv fn rename(folder: str, from: str, to: str) -> Msg needs { std.sys.Fs } {
+    let there = std.sys.Fs.exists(path_of(folder, to)) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't rename \"$from\": ${kind.message()}." } }
+    if there { return .Taken { name: to.clone() } }
+    std.sys.Fs.rename(path_of(folder, from), path_of(folder, to)) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't rename \"$from\": ${kind.message()}." } }
+    .Renamed { from: from.clone(), to: to.clone() }
+}
+
+/// Of a link, only the link goes.
+priv fn delete(folder: str, name: str) -> Msg needs { std.sys.Fs } {
+    std.sys.Fs.remove(path_of(folder, name)) catch {
+        // Somebody else was faster.
+        std.sys.IoError { kind: .NotFound, .. } => return .Deleted { name: name.clone() }
+        std.sys.IoError { kind, .. } => return .Failed { why: "Can't delete \"$name\": ${kind.message()}." }
+    }
+    .Deleted { name: name.clone() }
 }
 
 /// The file is as this program knows it. One that can't be read isn't.

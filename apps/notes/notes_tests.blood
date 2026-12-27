@@ -131,12 +131,14 @@ test "whatever is tapped, text goes only after Don't save, and Saved means that 
                     .Name => [.Named { name: ["a", "b", "/"][t.uint_span(0, 2)].clone() }, .Name, .Cancel]
                     .Replace => [.Other, .Replace, .Cancel]
                     .Lose => [.Keep, .Discard, .Cancel]
-                    .Open => [.Pick { at: 0 }, .Pick { at: 1 }, .Load, .Cancel]
+                    .Open => [.Pick { at: 0 }, .Pick { at: 1 }, .Load, .Rename, .Delete, .Cancel]
+                    .Rename => [.Named { name: ["a", "b", ""][t.uint_span(0, 2)].clone() }, .NewName, .NewName, .Cancel]
+                    .Delete => [.Gone, .Cancel]
                     .Trouble => [.Cancel]
                     .Back => [.Cancel]
                 }
                 let m = may[t.uint_span(0, may.len() - 1)].clone()
-                if m == .Discard { given_up = true } else if m != .Load && !(m is .Pick(_)) { given_up = false }
+                if m == .Discard { given_up = true }
                 let (was, count, unsaved) = (s.text.clone(), s.count, s.is_unsaved())
                 let over = send(mut s, folder, [m.clone()])
                 if (over || s.count != count) && unsaved && !given_up && s.saved != was {
@@ -145,6 +147,9 @@ test "whatever is tapped, text goes only after Don't save, and Saved means that 
                     for name in ["a", "b"] { let now: Option<str> = try std.sys.Fs.read_text("$folder/$name.txt"); if now == .Some(was.clone()) { kept = true } }
                     if !kept { return false }
                 }
+                // Whoever is back at the page still has the text, so the next one asks again.
+                if s.ask == .None { given_up = false }
+                if s.text != was && s.count == count && !(m is .Wrote(_)) { return false }
                 if s.name != "" {
                     let now: Option<str> = try std.sys.Fs.read_text("$folder/${s.name}.txt")
                     if now != .Some(s.saved.clone()) { return false }
@@ -247,4 +252,63 @@ priv fn path_and_close(folder: str, many: u64) -> Vec<str> needs { std.sys.Fs } 
     for p in path_and_close(folder, many - 1) { out.push(p.clone()) }
     slot.close()
     out
+}
+
+test "renaming: the open note keeps its text and goes on under the new name; never over another" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.path()
+        for n in ["a", "b", "c"] { std.sys.Fs.write("$folder/$n.txt", std.bytes.of_str("in $n"))? }
+        let s = State {}
+        // With none picked, nothing happens.
+        let _ = send(mut s, folder, [.Open, .Rename, .Delete])
+        assert s.ask == .Open
+        let _ = send(mut s, folder, [.Pick { at: 0 }, .Load, .Wrote { text: "more" }, .Open, .Discard, .Rename])
+        assert s.ask == .Rename && s.typed == "a"
+        for bad in ["", "x/y", "b"] {
+            let _ = send(mut s, folder, [.Named { name: bad.clone() }, .NewName])
+            assert s.ask == .Rename && s.why != "" && std.sys.Fs.read_text("$folder/b.txt")? == "in b"
+        }
+        let _ = send(mut s, folder, [.Named { name: "z " }, .NewName])
+        assert s.ask == .Open && s.names == ["b", "c", "z"].to_vec() && s.picked == .Some(2)
+        assert s.name == "z" && s.text == "more" && s.is_unsaved()
+        let _ = send(mut s, folder, [.Cancel, .Save])
+        assert s.ask == .None && std.sys.Fs.read_text("$folder/z.txt")? == "more" && !std.sys.Fs.exists("$folder/a.txt")?
+        // Another one, the same name again, and one that is gone meanwhile.
+        let _ = send(mut s, folder, [.Open, .Pick { at: 0 }, .Rename, .NewName])
+        assert s.ask == .Open && s.picked == .Some(0) && s.name == "z"
+        let _ = send(mut s, folder, [.Rename, .Cancel])
+        assert s.ask == .Open && s.picked == .Some(0)
+        std.sys.Fs.remove("$folder/b.txt")?
+        let _ = send(mut s, folder, [.Rename, .Named { name: "y" }, .NewName])
+        assert s.ask == .Trouble && s.name == "z" && s.text == "more"
+    }
+}
+
+test "deleting: asks, closes the note if it is open, but keeps what isn't in its file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.path()
+        for n in ["a", "b", "c"] { std.sys.Fs.write("$folder/$n.txt", std.bytes.of_str("in $n"))? }
+        std.sys.Fs.symlink("c.txt", "$folder/link.txt")?
+        let s = State {}
+        let _ = send(mut s, folder, [.Open, .Pick { at: 0 }, .Load, .Open, .Pick { at: 1 }, .Delete])
+        assert s.ask == .Delete && s.target == "b" && std.sys.Fs.exists("$folder/b.txt")?
+        let _ = send(mut s, folder, [.Cancel])
+        assert s.ask == .Open && s.picked == .Some(1)
+        let _ = send(mut s, folder, [.Delete, .Gone])
+        assert s.names == ["a", "c", "link"].to_vec() && s.name == "a" && s.text == "in a"
+        // Only the link goes.
+        let _ = send(mut s, folder, [.Pick { at: 2 }, .Delete, .Gone])
+        assert std.sys.Fs.read_text("$folder/c.txt")? == "in c" && s.names == ["a", "c"].to_vec()
+        // The open one.
+        let _ = send(mut s, folder, [.Pick { at: 0 }, .Delete, .Gone])
+        assert s.ask == .Open && s.name == "" && s.text == "" && !s.is_unsaved()
+        // The open one, with changes.
+        let _ = send(mut s, folder, [.Pick { at: 0 }, .Load, .Wrote { text: "in c, and more" }, .Open, .Discard, .Delete, .Gone])
+        assert s.names.is_empty() && s.name == "" && s.text == "in c, and more" && s.is_unsaved()
+        assert !send(mut s, folder, [.Cancel, .Leave]) && s.ask == .Lose
+    }
 }

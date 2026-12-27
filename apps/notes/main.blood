@@ -30,6 +30,7 @@ fn take(mut u: skjar.Ui<Msg>, mut s: State, folder: str, e: skjar.Event) -> bool
     let msg = if e == .Escape && !u.wants_escape() { Option.Some(Msg.Leave) }
         else if e == .Save && s.ask == .None { Option.Some(Msg.Save) }
         else if e == .Save && s.ask == .Name { Option.Some(Msg.Name) }
+        else if e == .Save && s.ask == .Rename { Option.Some(Msg.NewName) }
         else { u.event(e) }
     while msg is .Some(m) {
         let job = update(mut s, m)
@@ -38,6 +39,8 @@ fn take(mut u: skjar.Ui<Msg>, mut s: State, folder: str, e: skjar.Event) -> bool
             .Wrote { text } => if std.sys.Env.var("NOTES_LOG").is_some() { let lines = text.replace("\n", "|"); std.sys.Stdio.eprintln("notes: wrote $lines.") }
             .Saved { name, .. } => std.sys.Stdio.eprintln("notes: saved $name.")
             .Loaded { name, .. } => std.sys.Stdio.eprintln("notes: opened $name.")
+            .Renamed { from, to } => std.sys.Stdio.eprintln("notes: renamed $from to $to.")
+            .Deleted { name } => std.sys.Stdio.eprintln("notes: deleted $name.")
             .Failed { why } => std.sys.Stdio.eprintln("notes: $why")
             _ => {}
         }
