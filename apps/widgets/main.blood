@@ -1,0 +1,160 @@
+/// `widgets --screen [CARD [TTY [SECONDS]]]` runs on the display: mouse, touch, Tab, Enter and Space
+/// work, Ctrl-Alt-Fn switches consoles, and Escape ends it. So do SECONDS (60) without input, in case
+/// none of your devices work; 0 means never. Run it from a text console.
+///
+/// `widgets [WIDTH HEIGHT [EVENT...]]` draws headless and writes `widgets.png`. An EVENT is a key such
+/// as `tab` or `enter`, `X,Y` for a tap, or anything else `skjar.events_of` knows.
+namespace widgets
+
+@derive(Eq) enum Msg { Volume { to: i64 }, Pick { at: u64 }, Name { to: str }, Flip { at: u64 }, Dim, Reset }
+
+@derive(Eq) struct State { volume: i64 = 30, picked: Option<u64> = .Some(2), name: str = "skjar", on: Vec<bool> = [true, false, false], dim: bool = false }
+
+const TESTS: [str; 12] = ["Display", "Backlight", "Touch panel", "Keyboard", "Speaker", "Microphone", "Wi-Fi", "Bluetooth", "Battery", "Camera", "Storage", "Clock"]
+const OPTIONS: [str; 3] = ["Repeat until it fails", "Keep a log", "Beep when done"]
+
+fn draw(s: State, mut v: skjar.View<Msg>) {
+    let card = skjar.Box { w: .Fill, pad: 16, gap: 14, radius: 12, bg: .Some(0x222733) }
+    v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
+        v.label("title", "Every widget skjar has")
+        v.row("volume", card) { mut v =>
+            v.label("volume-label", "Volume ${s.volume} of 100")
+            v.slider("slider", .Fill, s.volume, 100, { to => .Volume { to } })
+        }
+        v.row("done", card) { mut v =>
+            v.label("done-label", "The same as progress")
+            v.progress("bar", .Fill, s.volume, 100)
+        }
+        v.row("middle", skjar.Box { w: .Fill, gap: 14 }) { mut v =>
+            v.list("tests", .Fill, .Px { n: 180 }, TESTS, s.picked, { at => .Pick { at } })
+            v.col("side", skjar.Box { w: .Fill, h: .Px { n: 180 }, pad: 16, gap: 14, radius: 12, bg: .Some(0x222733) }) { mut v =>
+                v.checks("options", OPTIONS, s.on, { at => .Flip { at } })
+                v.input("name", .Fill, s.name, { move to => .Name { to: move to } })
+            }
+        }
+        v.row("end", card) { mut v =>
+            v.label("dim-label", "Dim the backlight")
+            v.toggle("dim", s.dim, .Dim)
+            v.row("space", skjar.Box { w: .Fill }) { _ => }
+            v.button("reset", "Reset", .Reset)
+        }
+    }
+}
+
+fn update(mut s: State, m: Msg) {
+    match m {
+        .Volume { to } => s.volume = to
+        .Pick { at } => s.picked = .Some(at)
+        .Name { to } => s.name = to.clone()
+        .Flip { at } => s.on[at] = !s.on[at]
+        .Dim => s.dim = !s.dim
+        .Reset => s = State {}
+    }
+}
+
+fn show(mut u: skjar.Ui<Msg>, s: State) -> skjar.Damage {
+    let v = skjar.View.new<Msg>()
+    draw(s, mut v)
+    u.show(move v)
+}
+
+@derive(Eq, Show)
+struct Fault { msg: str }
+
+fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> needs { std.sys.Fs } fails { Fault } {
+    let path = "skjar/fonts/Inter-16.fbf"
+    let raw = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Fault { msg: "can't read $path; run from the repository root" } }
+    let font = skjar.Font.parse(raw) catch { _ => fail Fault { msg: "$path is not a font" } }
+    skjar.Ui.new<Msg>(w, h, move font)
+}
+
+fn headless(w: u64, h: u64, events: [skjar.Event]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let u = new_ui(w, h)?
+    let s = State {}
+    let _ = show(mut u, s)
+    for e in events {
+        if u.event(e) is .Some(m) { update(mut s, m) }
+        let d = show(mut u, s)
+        std.sys.Stdio.eprintln("$e: $d")
+    }
+    let png = image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: u.surface.to_rgba() }) catch { _ => fail Fault { msg: "can't encode the PNG" } }
+    std.sys.Fs.write("widgets.png", png) catch { std.sys.IoError { .. } => fail Fault { msg: "can't write widgets.png" } }
+}
+
+fn guarded(args: Vec<str>) -> u8
+    needs { skjar.Kernel, std.os.Libc, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { Fault }
+{
+    let card = if args.len() > 0 { args[0].clone() } else { "/dev/dri/card0" }
+    let tty = if args.len() > 1 { args[1].clone() } else { "/dev/tty" }
+    let hold = if args.len() > 2 { args[2].clone() } else { "60" }
+    let end = skjar.guard(tty, ["--child", card, tty.clone(), hold]) catch { e => fail Fault { msg: "can't run the UI: $e" } }
+    std.sys.Stdio.eprintln("widgets: UI ended ${end.exit}, console restored: ${end.restored}")
+    end.status()
+}
+
+fn child(card: str, path: str, patience: u64)
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+    fails { Fault }
+{
+    let tty = skjar.open_tty(path) catch { e => fail Fault { msg: "can't open the console: $e" } }
+    let u = new_ui(1, 1)?
+    let screen = skjar.Screen.open(card, tty) catch { e => fail Fault { msg: e.message() } }
+    u.resize(screen.width(), screen.height())
+    std.sys.Stdio.eprintln("widgets: running")
+    let ran = try run(mut screen, mut u, patience * 1_000_000_000)
+    screen.close()
+    if ran is .Err(e) { fail Fault { msg: e.message() } }
+}
+
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+    fails { skjar.ScreenError }
+{
+    let s = State {}
+    let patience = skjar.Patience.new(patience_ns)
+    loop {
+        if screen.is_ready() {
+            let damage = show(mut u, s)
+            screen.show(mut u.surface, damage)?
+        }
+        let .Some(events) = screen.next(mut patience)? else {
+            std.sys.Stdio.eprintln("widgets: no input, ending")
+            return
+        }
+        for e in events {
+            if e == .Escape { return }
+            if u.event(e) is .Some(m) {
+                update(mut s, m)
+                std.sys.Stdio.eprintln("widgets: volume ${s.volume}, picked ${s.picked}, name ${s.name}, on ${s.on}, dim ${s.dim}")
+            }
+        }
+    }
+}
+
+fn number(s: str) -> u64 fails { Fault } {
+    std.num.parse_u64(s) catch { _ => fail Fault { msg: "$s is not a number" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, skjar.Kernel, std.os.Libc, std.Unsafe } {
+        let args = std.os.args()
+        try {
+            if args.is_empty() { headless(640, 480, [])?; return 0 }
+            if args[0] == "--screen" && args.len() <= 4 {
+                if args.len() == 4 { let _ = number(args[3])? }
+                return guarded(args.slice(1, args.len()))?
+            }
+            if args[0] == "--child" && args.len() == 4 { child(args[1], args[2], number(args[3])?)?; return 0 }
+            if args.len() >= 2 && !args[0].starts_with("--") {
+                let events: Vec<skjar.Event> = []
+                for a in args.slice(2, args.len()) { events.append_copy(skjar.events_of(a) ?? { fail Fault { msg: "$a is not an event" } }) }
+                headless(number(args[0])?, number(args[1])?, events)?
+                return 0
+            }
+            fail Fault { msg: "usage: widgets [WIDTH HEIGHT [EVENT...]] | widgets --screen [CARD [TTY [SECONDS]]]" }
+        } catch {
+            Fault { msg } => { std.sys.Stdio.eprintln("widgets: $msg"); 1 }
+        }
+    }
+}

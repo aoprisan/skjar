@@ -1,0 +1,293 @@
+namespace skjar
+
+@derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go }
+
+@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false }
+
+priv const ROWS: [str; 20] = [
+    "Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"
+    "Row 10", "Row 11", "Row 12", "Row 13", "Row 14", "Row 15", "Row 16", "Row 17", "Row 18", "Row 19"
+]
+
+priv fn form(s: Form, mut v: View<Said>) {
+    v.col("root", Box { pad: 10, gap: 8 }) { mut v =>
+        v.slider("slider", .Px { n: 224 }, s.v, 100, { to => .Slid { to } })
+        v.progress("bar", .Fill, s.v, 100)
+        v.list("list", .Fill, .Px { n: 120 }, ROWS[0..s.rows], s.chosen, { at => .Chose { at } })
+        v.checks("checks", ["One", "Two"], s.on, { at => .Ticked { at } })
+        if s.more { v.button("go", "Go", .Go) }
+        v.input("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } })
+    }
+}
+
+priv fn show_form(mut u: Ui<Said>, s: Form) -> Damage {
+    let v = View.new<Said>()
+    form(s, mut v)
+    u.show(move v)
+}
+
+priv fn show_bare(mut u: Ui<Said>, draw: (mut View<Said>) -> ()) {
+    let v = View.new<Said>()
+    draw(mut v)
+    let _ = u.show(move v)
+}
+
+priv fn apply(mut s: Form, m: Said) {
+    match m {
+        .Slid { to } => s.v = to
+        .Chose { at } => s.chosen = .Some(at)
+        .Wrote { to } => s.text = to.clone()
+        .Ticked { at } => { s.on[at] = !s.on[at]; if at == 1 { s.more = s.on[1] } }
+        .Go => { s = Form { rows: 3 } }
+    }
+}
+
+priv fn form_ui() -> Ui<Said> needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let u = Ui.new<Said>(260, 380, inter()?)
+    let _ = show_form(mut u, Form {})
+    u
+}
+
+/// Plays `words` and returns every message.
+priv fn act_out(mut u: Ui<Said>, mut s: Form, words: [str]) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for w in words {
+        let .Some(events) = events_of(w) else { assert false; return move out }
+        for e in events { if u.event(e) is .Some(m) { apply(mut s, m); out.push(m.clone()) } }
+        let _ = show_form(mut u, s)
+    }
+    out
+}
+
+test "damage: far boxes stay apart, touching ones join, and there are never too many" {
+    let d = Damage.none()
+    d.add(IRect { x: 0, y: 0, w: 10, h: 10 })
+    d.add(IRect { x: 90, y: 90, w: 10, h: 10 })
+    d.add(IRect { x: 5, y: 5, w: 0, h: 10 })
+    assert d.boxes_view().len() == 2
+    d.add(IRect { x: 5, y: 5, w: 10, h: 10 })
+    assert d.boxes_view().len() == 2
+    d.add(IRect { x: 10, y: 10, w: 85, h: 85 })
+    assert d == Damage.of(IRect { x: 0, y: 0, w: 100, h: 100 })
+    assert d.clip(IRect { x: 200, y: 0, w: 5, h: 5 }).is_empty()
+}
+
+test "damage: any boxes are all covered, by a few that don't overlap" {
+    verify.property(seed: 3, trials: 300) { mut t =>
+        let d = Damage.none()
+        let all: Vec<IRect> = []
+        for _ in 0..t.uint_span(1, 30) {
+            let r = IRect { x: t.uint_span(0, 90).to_i64(), y: t.uint_span(0, 90).to_i64(), w: t.uint_span(0, 12).to_i64(), h: t.uint_span(0, 12).to_i64() }
+            d.add(r)
+            all.push(r)
+        }
+        let b = d.boxes_view()
+        let good = b.len() <= BOXES
+        for i in 0..b.len() { for j in 0..i { if !b[i].clip(b[j]).is_empty() { good = false } } }
+        for r in all {
+            for y in r.y..r.y + r.h { for x in r.x..r.x + r.w {
+                let hits: u64 = 0
+                for q in b { if q.has(x, y) { hits += 1 } }
+                if hits != 1 { good = false }
+            } }
+        }
+        good
+    }
+}
+
+test "two distant changes leave what is between them alone" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let d = show_form(mut u, Form { v: 41, text: "abcd" })
+        let .Some(list) = u.rect_of("list") else { assert false; return }
+        assert !d.is_empty()
+        assert d.clip(list).is_empty()
+    }
+}
+
+test "slider: ends, drags past them, keys, and no message without a change" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        // The knob runs from x 22 to x 222.
+        assert act_out(mut u, mut s, ["22,20"]) == [.Slid { to: 0 }]
+        assert act_out(mut u, mut s, ["22,20", "11,20"]).is_empty()
+        assert act_out(mut u, mut s, ["drag:122,20,900,300"]) == [.Slid { to: 50 }, .Slid { to: 100 }]
+        assert act_out(mut u, mut s, ["tab", "right", "left", "pagedown", "home", "enter"]) == [.Slid { to: 95 }, .Slid { to: 75 }, .Slid { to: 0 }]
+    }
+}
+
+test "several events before one frame build on each other" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let _ = u.event(.Tab)
+        assert u.event(.Key { key: .Right }) == .Some(.Slid { to: 45 })
+        assert u.event(.Key { key: .Right }) == .Some(.Slid { to: 50 })
+        for _ in 0..4 { let _ = u.event(.Tab) }
+        assert u.event(.Char { c: 100, again: false }) == .Some(.Wrote { to: "abcd" })
+        assert u.event(.Char { c: 101, again: false }) == .Some(.Wrote { to: "abcde" })
+    }
+}
+
+test "list: taps, a scroll that selects nothing, the wheel and keys" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        let .Some(r) = u.rect_of("list") else { assert false; return }
+        let x = r.x + 20
+        let y = r.y + EDGE + 4
+        let high = row_height(u.font)
+        assert act_out(mut u, mut s, ["$x,$y"]) == [.Chose { at: 0 }]
+        assert act_out(mut u, mut s, ["drag:$x,${y + 2 * high},$x,$y"]).is_empty()
+        assert act_out(mut u, mut s, ["$x,$y"]) == [.Chose { at: 2 }]
+        assert act_out(mut u, mut s, ["wheel:$x,$y,-1", "$x,$y"]) == [.Chose { at: 5 }]
+        assert act_out(mut u, mut s, ["wheel:$x,$y,99", "$x,$y"]) == [.Chose { at: 0 }]
+        assert act_out(mut u, mut s, ["tab", "tab", "up", "down", "end", "down"]) == [.Chose { at: 1 }, .Chose { at: 19 }]
+        // The last row is in view, at the bottom.
+        assert act_out(mut u, mut s, ["home", "end"]).len() == 2
+        assert act_out(mut u, mut s, ["$x,${r.y + r.h - EDGE - high - 4}"]) == [.Chose { at: 18 }]
+        // A shorter list can't stay scrolled past its end.
+        s.rows = 2
+        let _ = show_form(mut u, s)
+        assert act_out(mut u, mut s, ["$x,$y"]) == [.Chose { at: 0 }]
+        assert act_out(mut u, mut s, ["$x,${r.y + r.h - EDGE - 2}"]).is_empty()
+        s.rows = 0
+        let _ = show_form(mut u, s)
+        assert act_out(mut u, mut s, ["$x,$y", "down", "end"]).is_empty()
+    }
+}
+
+test "input: edits at the caret, by whole characters" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form { text: "aé" }
+        let _ = show_form(mut u, s)
+        let _ = act_out(mut u, mut s, ["backtab", "backspace"])
+        assert s.text == "a"
+        let _ = act_out(mut u, mut s, ["type:bc", "left", "type: x", "home", "delete", "end", "delete", "type:!"])
+        assert s.text == "b xc!"
+        let _ = act_out(mut u, mut s, ["home", "backspace", "left", "right", "backspace"])
+        assert s.text == " xc!"
+        // A tap puts the caret at the nearest gap, and one elsewhere takes the focus away.
+        let .Some(r) = u.rect_of("input") else { assert false; return }
+        let _ = act_out(mut u, mut s, ["${r.x + 1},${r.y + 5}", "type:1", "${r.x + r.w - 1},${r.y + 5}", "type:2", "250,375", "type:3"])
+        assert s.text == "1 xc!2"
+    }
+}
+
+test "input: an edit the program refuses leaves the caret in place" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        let _ = act_out(mut u, mut s, ["backtab", "left", "left"])
+        let _ = u.event(.Char { c: 120, again: false })
+        let _ = show_form(mut u, s)
+        let _ = act_out(mut u, mut s, ["type:-"])
+        assert s.text == "a-bc"
+    }
+}
+
+test "checks: each sends its own index" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        assert act_out(mut u, mut s, ["tab", "tab", "tab", "enter", "tab", "type: "]) == [.Ticked { at: 0 }, .Ticked { at: 1 }]
+        assert u.rect_of("go").is_some()
+    }
+}
+
+test "headless words: junk is refused" {
+    for w in ["", "nonsense", "1", "1,2,3", "1,x", "1,2,x", "drag:1,2,3", "wheel:1,2", "tab:"] { assert events_of(w).is_none() }
+    assert events_of("type:a:b").is_some()
+}
+
+priv fn odd(mut v: View<Said>) {
+    v.col("root", Box { pad: 30 }) { mut v =>
+        v.slider("a", .Px { n: 1 }, std.i64.MAX, std.i64.MAX, { to => .Slid { to } })
+        v.slider("b", .Px { n: 30 }, -5, -5, { to => .Slid { to } })
+        v.progress("c", .Px { n: 0 }, 5, 0)
+        v.list("d", .Px { n: 3 }, .Px { n: 3 }, ROWS, .Some(99), { at => .Chose { at } })
+        v.input("e", .Px { n: 5 }, "long text", { move to => .Wrote { to: move to } })
+    }
+}
+
+test "odd sizes and values draw and take events without trapping" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(40, 30, inter()?)
+        show_bare(mut u, odd)
+        for _ in 0..6 {
+            let _ = u.event(.Tab)
+            for w in ["left", "right", "up", "down", "home", "end", "pageup", "pagedown", "backspace", "type:x", "31,31", "drag:0,0,40,30", "wheel:35,35,-9000000000"] {
+                for e in events_of(w) ?? [] { let _ = u.event(e) }
+                show_bare(mut u, odd)
+            }
+        }
+    }
+}
+
+test "after any events, partial repaints equal one full repaint" {
+    provide { std.sys.SystemFs } {
+        let keys: [Event; 14] = [
+            .Tab, .BackTab, .Activate, .Key { key: .Left }, .Key { key: .Right }, .Key { key: .Up }, .Key { key: .Down }, .Key { key: .Home }
+            .Key { key: .End }, .Key { key: .PageUp }, .Key { key: .PageDown }, .Key { key: .Backspace }, .Key { key: .Delete }, .Char { c: 32, again: false }
+        ]
+        verify.property(seed: 4, trials: 40) { mut t =>
+            let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
+            let s = Form {}
+            for _ in 0..25 {
+                // Sometimes several events come before a frame.
+                for _ in 0..t.uint_span(1, 3) {
+                    let x = t.uint_span(0, 260).to_i64()
+                    let y = t.uint_span(0, 380).to_i64()
+                    let e: Event = match t.uint_span(0, 5) {
+                        0 => .Down { x, y }
+                        1 => .Move { x, y }
+                        2 => .Up { x, y }
+                        3 => .Wheel { x, y, steps: t.uint_span(0, 4).to_i64() - 2 }
+                        4 => .Char { c: t.uint_span(32, 126).to_u32(), again: false }
+                        _ => keys[t.uint_span(0, 13)]
+                    }
+                    if u.event(e) is .Some(m) { apply(mut s, m) }
+                }
+                let _ = show_form(mut u, s)
+            }
+            let partial = u.surface.px.clone()
+            u.repaint()
+            let _ = show_form(mut u, s)
+            u.surface.px == partial
+        }
+    }
+}
+
+/// Compares with `docs/golden/NAME.png`. When it differs, the new picture goes to `out/golden`: look
+/// at it, and copy it over if the change was meant.
+priv fn golden(name: str, words: [str], draw: (mut View<Said>) -> ()) -> bool needs { std.sys.Fs } fails { std.sys.IoError, FontError, image.Error } {
+    let u = Ui.new<Said>(220, 140, inter()?)
+    show_bare(mut u, draw)
+    for w in words { for e in events_of(w) ?? [] { let _ = u.event(e) } }
+    show_bare(mut u, draw)
+    let px = u.surface.to_rgba()
+    let raw = std.sys.Fs.read("docs/golden/$name.png") catch { std.sys.IoError { .. } => [] }
+    let same = match (try image.png_decode(raw, image.Caps {}, .Libpng)) { .Ok(old) => old.pixels == px, .Err(_) => false }
+    if !same {
+        std.sys.Fs.make_dir_all("out/golden")?
+        std.sys.Fs.write("out/golden/$name.png", image.png_encode(image.Image { w: 220, h: 140, pixels: px })?)?
+    }
+    same
+}
+
+test "goldens" {
+    provide { std.sys.SystemFs } {
+        let bad: Vec<str> = []
+        if !golden("label", [], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.label("a", "A label, 42%") } })? { bad.push("label") }
+        if !golden("button", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.button("a", "Focused", .Go); v.button("b", "Not", .Go) } })? { bad.push("button") }
+        if !golden("toggle", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.toggle("a", true, .Go); v.toggle("b", false, .Go) } })? { bad.push("toggle") }
+        if !golden("progress", [], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => for i in 0i64..5 { v.progress("p$i", .Fill, i * 25, 100) } } })? { bad.push("progress") }
+        if !golden("slider", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => for i in 0i64..3 { v.slider("p$i", .Fill, 50 - i * 25, 50, { to => .Slid { to } }) } } })? { bad.push("slider") }
+        if !golden("list", ["tab", "wheel:50,50,-1"], { mut v => v.col("r", Box { pad: 10 }) { mut v => v.list("a", .Fill, .Px { n: 120 }, ROWS, .Some(4), { at => .Chose { at } }) } })? { bad.push("list") }
+        if !golden("input", ["tab", "left"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Px { n: 90 }, "Too long for its box", { move to => .Wrote { to: move to } }); v.input("b", .Fill, "Not focused", { move to => .Wrote { to: move to } }) } })? { bad.push("input") }
+        if !golden("checks", ["tab"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.checks("a", ["Focused", "Off", "On"], [true, false, true], { at => .Ticked { at } }) } })? { bad.push("checks") }
+        if !golden("groups", [], { mut v => v.col("r", Box { pad: 10, gap: 10 }) { mut v => v.row("a", Box { w: .Fill, h: .Fill, bg: .Some(0x222733), radius: 12, pad: 8, gap: 8 }) { mut v => v.col("b", Box { w: .Fill, h: .Fill, bg: .Some(0x4c8dff) }) { _ => }; v.col("c", Box { w: .Fill, h: .Px { n: 20 }, bg: .Some(0x4c8dff) }) { _ => } }; v.row("d", Box { w: .Px { n: 60 }, h: .Px { n: 30 }, bg: .Some(0x3a404e), radius: 15 }) { _ => } } })? { bad.push("groups") }
+        assert bad == Vec<str>.new()
+    }
+}

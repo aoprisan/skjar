@@ -1,0 +1,94 @@
+/// What every program on the screen needs around its `draw` and `update`: the parent that guards the
+/// console, waiting with a limit, and a way to spell events for headless runs. The loop itself is the
+/// program's: over a state and message it doesn't know, the borrow checker refuses one here.
+namespace skjar
+
+/// The parent: opens the console, runs this program again as `args`, and gives the console back.
+/// Owns nothing on the display, so nothing the child does can stop it.
+pub fn guard(tty: str, args: [str]) -> Ended
+    needs { Kernel, std.os.Libc, std.sys.Process, std.sys.Signals }
+    fails { std.sys.IoError }
+{
+    let fd = open_tty(tty)?
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    for a in args { std.sys.arg(mut cmd, a) }
+    supervise(fd, cmd)?
+}
+
+pub fn open_tty(path: str) -> i32 needs { std.os.Libc } fails { std.sys.IoError } {
+    std.os.Libc.open(path, 0x80102, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+/// The exit status that says how a guarded run went: the child's own, 128 and the signal's number
+/// if the parent was told to stop, 1 for a crash or a console that didn't come back.
+pub fn Ended.status(e: Ended) -> u8 {
+    if !e.restored { return 1 }
+    if e.told is .Some(sig) { return (128 + sig.number()).to_u8() }
+    match e.exit { .Code { code } => code, _ => 1 }
+}
+
+/// How long the program goes on without input.
+@derive(Copy) pub struct Patience { priv limit_ns: u64, priv last: u64 }
+
+/// 0 is for ever.
+pub fn Patience.new(limit_ns: u64) -> Patience needs { std.sys.Clock } { Patience { limit_ns, last: std.sys.Clock.now() } }
+
+/// Like `Screen.wait`, but `.None` once there was no input for too long. Time doesn't count while
+/// another console shows, and moving the mouse does as input though it may cause no event.
+pub fn Screen.next(mut s: Screen, mut p: Patience) -> Option<Vec<Event>>
+    needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { ScreenError }
+{
+    let away = s.is_away()
+    let idle = std.sys.Clock.now() - p.last
+    let timed = p.limit_ns > 0 && !away
+    if timed && idle >= p.limit_ns { return .None }
+    let left: Option<u64> = if timed { .Some(p.limit_ns - idle) } else { .None }
+    let seat = s.seat
+    let events = s.wait(left)?
+    if away || s.seat != seat || !events.is_empty() { p.last = std.sys.Clock.now() }
+    .Some(move events)
+}
+
+/// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
+/// name, `X,Y` for a tap, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, and `type:TEXT`.
+pub fn events_of(word: str) -> Option<Vec<Event>> {
+    let at = word.find(":") catch { std.NotFound { .. } => word.len() }
+    let rest = word[std.num.min(at + 1, word.len())..word.len()].clone()
+    let verb = word[0..at].clone()
+    if verb == "type" && at < word.len() {
+        let out: Vec<Event> = []
+        for c in rest.chars() { out.push(.Char { c, again: false }) }
+        return .Some(move out)
+    }
+    if verb == "drag" || verb == "wheel" || at == word.len() {
+        let n: Vec<i64> = []
+        let all = true
+        for part in (if at == word.len() { word.clone() } else { rest }).split(",") {
+            let v: Option<i64> = try std.num.parse_i64(part)
+            if v is .Some(v) { n.push(v) } else { all = false }
+        }
+        if verb == "drag" && n.len() == 4 && all {
+            return .Some([.Down { x: n[0], y: n[1] }, .Move { x: n[2], y: n[3] }, .Up { x: n[2], y: n[3] }])
+        }
+        if verb == "wheel" && n.len() == 3 && all { return .Some([.Wheel { x: n[0], y: n[1], steps: n[2] }]) }
+        if at == word.len() && n.len() == 2 && all { return .Some([.Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
+    }
+    let one: Event = match word {
+        "tab" => .Tab
+        "backtab" => .BackTab
+        "enter" => .Activate
+        "left" => .Key { key: .Left }
+        "right" => .Key { key: .Right }
+        "up" => .Key { key: .Up }
+        "down" => .Key { key: .Down }
+        "home" => .Key { key: .Home }
+        "end" => .Key { key: .End }
+        "pageup" => .Key { key: .PageUp }
+        "pagedown" => .Key { key: .PageDown }
+        "backspace" => .Key { key: .Backspace }
+        "delete" => .Key { key: .Delete }
+        _ => return .None
+    }
+    .Some([one])
+}

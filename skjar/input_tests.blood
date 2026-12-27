@@ -16,8 +16,10 @@ test "mouse: moves add up, stop at the edges, and the button acts where they end
     let s = Seat.new(101, 51)
     assert play(mut d, mut s, [(2, 0, 5), (2, 1, -5), (1, 0x110, 1), (0, 0, 0)]) == [Event.Down { x: 55, y: 20 }]
     assert s.cursor
-    assert play(mut d, mut s, [(2, 0, 9999), (2, 1, 9999), (0, 0, 0)]).is_empty()
+    assert play(mut d, mut s, [(2, 0, 9999), (2, 1, 9999), (2, 8, -2), (0, 0, 0)]) == [Event.Move { x: 100, y: 50 }, .Wheel { x: 100, y: 50, steps: -2 }]
     assert play(mut d, mut s, [(1, 0x110, 0), (0, 0, 0)]) == [Event.Up { x: 100, y: 50 }]
+    // Without a button held, moving is no event.
+    assert play(mut d, mut s, [(2, 0, -9), (0, 0, 0)]).is_empty()
 }
 
 test "touch: one finger points, the others are ignored" {
@@ -28,7 +30,7 @@ test "touch: one finger points, the others are ignored" {
     assert !s.cursor
     assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 8), (3, 0x35, 900), (3, 0x36, 900), (0, 0, 0)]).is_empty()
     assert play(mut d, mut s, [(3, 0x39, -1), (0, 0, 0)]).is_empty()
-    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x35, 30), (3, 0x39, -1), (0, 0, 0)]) == [Event.Up { x: 30, y: 20 }]
+    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x35, 30), (3, 0x39, -1), (0, 0, 0)]) == [Event.Move { x: 30, y: 20 }, .Up { x: 30, y: 20 }]
 }
 
 test "touch: a second tap on the same spot carries no position and still lands there" {
@@ -62,6 +64,13 @@ test "tablet and single-touch panel: absolute position, their own contact key" {
     let s = Seat.new(1001, 1001)
     assert play(mut d, mut s, [(3, 0, 100), (1, 0x14a, 1), (0, 0, 0)]).is_empty()
     assert s.x == 500
+}
+
+test "keys: arrows and the like repeat" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert play(mut d, mut s, [(1, 105, 1), (1, 105, 2), (1, 105, 0), (1, 14, 1), (1, 111, 1), (1, 104, 1)])
+        == [Event.Key { key: .Left }, .Key { key: .Left }, .Key { key: .Backspace }, .Key { key: .Delete }, .Key { key: .PageUp }]
 }
 
 test "keys: tab, enter, escape, repeats, shift and caps" {

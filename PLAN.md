@@ -44,16 +44,26 @@ Ran in QEMU 8.2 on the same kernel as Phase 1, with `virtio-mouse-pci`, `virtio-
 Limits:
 
 - Devices are found at the start and after each console switch. One plugged in later waits for the next switch.
-- Touchpads don't move the pointer; their buttons click. Mice have no acceleration, and there is no wheel or right button.
+- Touchpads don't move the pointer; their buttons click. Mice have no acceleration, and there is no right button. The wheel came with Phase 3.
 - One finger at a time. The single-touch panel path is only tested headless.
-- US keymap only. Caps Lock starts off whatever its light says, and arrow, Backspace and similar keys send nothing until Phase 3 needs them.
+- US keymap only. Caps Lock starts off whatever its light says, and the number pad sends only Enter.
 
-## Phase 3: eight widgets
+## Phase 3: eight widgets. Done headless and in QEMU, not yet on hardware
 
-Have: label, button, toggle, row and column. Add: progress bar, slider, scrolling list, text input, checkbox group.
+Label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group, inside rows and columns. `apps/widgets` shows them all.
 
-- Damage becomes a short list of boxes, not one covering box: two distant changes repaint everything between them today.
-- PNG goldens for each widget, plus the full-against-partial test.
+- Damage is a list of up to 8 boxes that never overlap (`damage.blood`). Fuzzed headless: every added box is covered exactly once.
+- `docs/golden` holds a PNG for each widget, and one for rows and columns. The "goldens" test compares pixels.
+- Partial repaints equal a full one after 40 random runs of 25 frames, over every widget but label and toggle, which an older test covers. Leaving out one repaint on purpose fails that test.
+- In QEMU, the `widgets` lane of `tools/qemu.py` drags the slider and scrolls the list by finger, turns the wheel, ticks a box and types. The screen then equals the headless render.
+
+Widgets with a value change at once when used, so several events between two frames add up. The program has the last word: whatever its next `draw` says is shown.
+
+Limits:
+
+- A list scrolls to a row chosen by key, not to one the program selects. It has no momentum, and its scroll bar can't be dragged.
+- An input has no selection, clipboard or undo, and holds one line.
+- The program writes its own event loop, around `Screen.next`: over types it doesn't know, the borrow checker refuses one in the library.
 
 ## Phase 4: a real use
 

@@ -70,7 +70,7 @@ pub struct Decoder {
     pub slot: i32 = 0
     /// The slot of the finger that acts as the pointer. Others are ignored until it lifts.
     priv finger: Option<u64> = .None
-    priv dx: i64 = 0, priv dy: i64 = 0, priv moved: bool = false
+    priv dx: i64 = 0, priv dy: i64 = 0, priv wheel: i64 = 0, priv moved: bool = false
     priv starts: bool = false, priv ends: bool = false, priv down: bool = false
     priv skipping: bool = false
 }
@@ -99,6 +99,7 @@ pub fn Decoder.feed(mut d: Decoder, mut s: Seat, e: InputEvent, mut out: Vec<Eve
         2 => {
             if e.code == 0 { d.dx += e.value.to_i64() }
             if e.code == 1 { d.dy += e.value.to_i64() }
+            if e.code == 8 { d.wheel += e.value.to_i64() }
         }
         3 => d.absolute(e.code, e.value)
         _ => {}
@@ -132,6 +133,7 @@ priv fn Decoder.absolute(mut d: Decoder, code: u16, v: i32) {
 
 /// A packet is complete: move, then press or release where that ended.
 priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
+    let was = (s.x, s.y)
     if d.dx != 0 || d.dy != 0 {
         s.point(s.x + d.dx, s.y + d.dy)
         s.cursor = true
@@ -144,6 +146,10 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
         s.cursor = d.how == .Tablet
     }
     d.moved = false
+    // Not when another finger takes over: that jump is no movement.
+    if d.down && (s.x, s.y) != was && !(d.ends && d.starts) { out.push(.Move { x: s.x, y: s.y }) }
+    if d.wheel != 0 { out.push(.Wheel { x: s.x, y: s.y, steps: d.wheel }) }
+    d.wheel = 0
     // A finger replaced within one packet ends before it starts; a tap within one starts first.
     if d.ends && d.down { d.lift(s, mut out); d.ends = false }
     if d.starts && !d.down {
@@ -178,6 +184,12 @@ priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
         return
     }
     if ctrl || alt { return }
+    let named: Option<Key> = match code {
+        102 => .Some(.Home), 103 => .Some(.Up), 104 => .Some(.PageUp), 105 => .Some(.Left), 106 => .Some(.Right)
+        107 => .Some(.End), 108 => .Some(.Down), 109 => .Some(.PageDown), 14 => .Some(.Backspace), 111 => .Some(.Delete)
+        _ => .None
+    }
+    if named is .Some(k) { out.push(.Key { key: k }); return }
     let shift = s.held(LSHIFT | RSHIFT)
     match code {
         1 => if !again { out.push(.Escape) }

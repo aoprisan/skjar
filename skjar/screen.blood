@@ -96,12 +96,12 @@ pub fn Screen.is_away(s: Screen) -> bool { s.away }
 pub fn Screen.is_ready(s: Screen) -> bool { !s.away && !s.display.is_pending() }
 
 /// Puts `damage` of `src`, and the cursor, on the screen. Does nothing if neither changed.
-pub fn Screen.show(mut s: Screen, mut src: Surface, damage: IRect) needs { Kernel, std.Unsafe } fails { ScreenError } {
+pub fn Screen.show(mut s: Screen, mut src: Surface, damage: Damage) needs { Kernel, std.Unsafe } fails { ScreenError } {
     let now: Option<IRect> = if s.seat.cursor { .Some(cursor_box(s.seat.x, s.seat.y).clip(src.bounds())) } else { .None }
-    let area = if s.blank { src.bounds() } else { damage }
+    let area = if s.blank { Damage.of(src.bounds()) } else { damage.clone() }
     if now != s.drawn {
-        if now is .Some(r) { area = area.cover(r) }
-        if s.drawn is .Some(r) { area = area.cover(r) }
+        if now is .Some(r) { area.add(r) }
+        if s.drawn is .Some(r) { area.add(r) }
     }
     if area.is_empty() { return }
     if now is .Some(r) {

@@ -1,0 +1,57 @@
+/// The parts of the screen that changed: a few boxes that never overlap.
+namespace skjar
+
+/// Past this many, the two that waste least when joined become one.
+pub const BOXES: u64 = 8
+
+@derive(Eq, Show)
+pub struct Damage { priv boxes: Vec<IRect> }
+
+pub fn Damage.none() -> Damage { Damage { boxes: [] } }
+pub fn Damage.of(r: IRect) -> Damage { let d = Damage.none(); d.add(r); d }
+pub fn Damage.boxes_view(d: Damage) -> [IRect] { d.boxes.view_of() }
+pub fn Damage.is_empty(d: Damage) -> bool { d.boxes.is_empty() }
+
+priv fn area(r: IRect) -> i64 { r.w * r.h }
+
+/// Pixels in the box around both that are in neither (less than zero if they overlap a lot).
+priv fn waste(a: IRect, b: IRect) -> i64 { area(a.cover(b)) - area(a) - area(b) }
+
+pub fn Damage.add(mut d: Damage, r: IRect) {
+    if r.is_empty() { return }
+    let new = r
+    let i: u64 = 0
+    // Joining makes the box bigger, so it may now touch one that was fine before: start again.
+    while i < d.boxes.len() {
+        let b = d.boxes[i]
+        if !new.clip(b).is_empty() || waste(new, b) <= 0 {
+            new = new.cover(b)
+            d.drop_at(i)
+            i = 0
+        } else { i += 1 }
+    }
+    d.boxes.push(new)
+    if d.boxes.len() <= BOXES { return }
+    let best: (u64, u64) = (0, 1)
+    for a in 0..d.boxes.len() { for b in a + 1..d.boxes.len() {
+        if waste(d.boxes[a], d.boxes[b]) < waste(d.boxes[best.0], d.boxes[best.1]) { best = (a, b) }
+    } }
+    let both = d.boxes[best.0].cover(d.boxes[best.1])
+    // The later one first, which leaves the other where it is.
+    d.drop_at(best.1)
+    d.drop_at(best.0)
+    d.add(both)
+}
+
+priv fn Damage.drop_at(mut d: Damage, i: u64) {
+    d.boxes[i] = d.boxes[d.boxes.len() - 1]
+    d.boxes.truncate(d.boxes.len() - 1)
+}
+
+pub fn Damage.add_all(mut d: Damage, more: Damage) { for r in more.boxes { d.add(r) } }
+
+pub fn Damage.clip(d: Damage, to: IRect) -> Damage {
+    let out = Damage.none()
+    for r in d.boxes { out.add(r.clip(to)) }
+    out
+}

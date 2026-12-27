@@ -1,0 +1,124 @@
+/// Draws the nodes. Painting any set of boxes must give the same pixels as painting everything, so
+/// a node draws inside its own box only, and the same way whatever part of it is asked for.
+namespace skjar
+
+/// The part of a rounded box that is inside `cut`.
+priv fn fill_part(mut s: Surface, cut: IRect, r: IRect, radius: i64, color: u32) {
+    let was = s.clip
+    s.clip = was.clip(cut)
+    s.fill_round(r, radius, color)
+    s.clip = was
+}
+
+priv fn inset(r: IRect, by: i64) -> IRect { IRect { x: r.x + by, y: r.y + by, w: r.w - 2 * by, h: r.h - 2 * by } }
+
+/// A rounded box, with a ring just inside its edge if it has focus.
+priv fn Surface.frame(mut s: Surface, r: IRect, radius: i64, fill: u32, ring: Option<u32>) {
+    if ring is .Some(c) {
+        s.fill_round(r, radius, c)
+        s.fill_round(inset(r, 2), radius - 2, fill)
+    } else { s.fill_round(r, radius, fill) }
+}
+
+/// Draws one damaged box, from the background up. Every node is cut to its own box: anything outside
+/// would stay behind when the node changes.
+priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
+    u.surface.clip = damage
+    u.surface.fill_rect(damage, u.theme.bg)
+    let focus = find_node(u, u.focus)
+    for i in 0..u.shown.nodes.len() {
+        let r = u.shown.nodes[i].rect
+        u.surface.clip = r.clip(damage)
+        if u.surface.clip.is_empty() { continue }
+        let look = u.shown.nodes[i].look
+        let t = u.theme
+        let ring: Option<u32> = if focus == .Some(i) { .Some(t.ring) } else { .None }
+        match u.shown.nodes[i].kind {
+            .Col => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+            .Row => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+            .Label => { let _ = u.surface.text(u.font, r.x, r.y, u.shown.nodes[i].text, t.text) }
+            .Button => {
+                u.surface.frame(r, look.radius, t.accent, ring)
+                let tw = u.font.width(u.shown.nodes[i].text)
+                let _ = u.surface.text(u.font, r.x + (r.w - tw) / 2, r.y + look.pad, u.shown.nodes[i].text, 0xffffff)
+            }
+            .Toggle => {
+                let on = u.shown.nodes[i].on
+                u.surface.frame(r, 15, if on { t.accent } else { t.off }, ring)
+                u.surface.fill_round(IRect { x: if on { r.x + 29 } else { r.x + 3 }, y: r.y + 3, w: 24, h: 24 }, 12, 0xffffff)
+            }
+            .Check => u.paint_check(i, r, ring)
+            .Bar => {
+                let done = r.w * u.shown.nodes[i].value / u.shown.nodes[i].max
+                u.surface.fill_round(r, r.h / 2, t.off)
+                fill_part(mut u.surface, IRect { x: r.x, y: r.y, w: done, h: r.h }, r, r.h / 2, t.accent)
+            }
+            .Slider => {
+                let at = r.x + KNOB + (r.w - 2 * KNOB) * u.shown.nodes[i].value / u.shown.nodes[i].max
+                let mid = r.y + r.h / 2
+                let track = IRect { x: r.x + KNOB - 3, y: mid - 3, w: r.w - 2 * KNOB + 6, h: 6 }
+                u.surface.fill_round(track, 3, t.off)
+                fill_part(mut u.surface, IRect { x: track.x, y: track.y, w: at - track.x, h: 6 }, track, 3, t.accent)
+                u.surface.fill_round(IRect { x: at - 10, y: mid - 10, w: 20, h: 20 }, 10, 0xffffff)
+                if ring.is_some() { u.surface.fill_round(IRect { x: at - 6, y: mid - 6, w: 12, h: 12 }, 6, t.accent) }
+            }
+            .List => u.paint_list(i, r, ring)
+            .Input => u.paint_input(i, r, ring)
+        }
+    }
+    u.surface.clip = u.surface.bounds()
+}
+
+priv fn Ui.paint_check<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {
+    let b = IRect { x: r.x, y: r.y + (r.h - CHECK) / 2, w: CHECK, h: CHECK }
+    let on = u.shown.nodes[i].on
+    u.surface.frame(b, 5, if on { u.theme.accent } else { u.theme.off }, ring)
+    if on {
+        // Two strokes, three pixels thick: down to the right, then up.
+        for k in 0i64..4 { u.surface.fill_rect(IRect { x: b.x + 5 + k, y: b.y + 9 + k, w: 2, h: 3 }, 0xffffff) }
+        for k in 0i64..8 { u.surface.fill_rect(IRect { x: b.x + 9 + k, y: b.y + 12 - k, w: 2, h: 3 }, 0xffffff) }
+    }
+    let _ = u.surface.text(u.font, r.x + CHECK + 10, r.y + (r.h - u.font.height()) / 2, u.shown.nodes[i].text, u.theme.text)
+}
+
+priv fn Ui.paint_list<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {
+    u.surface.frame(r, 8, u.theme.field, ring)
+    let inner = inset(r, EDGE)
+    let high = row_height(u.font)
+    let top = scroll_of(u, i)
+    let count = u.shown.nodes[i].items.len().to_i64()
+    let all = count * high
+    // Room for the scroll bar, whether or not there is one, so that lines don't move.
+    let line = inner.w - 10
+    let was = u.surface.clip
+    u.surface.clip = was.clip(inner)
+    let k = top / high
+    while k < count && k * high - top < inner.h {
+        let y = inner.y + k * high - top
+        let chosen = k == u.shown.nodes[i].value
+        if chosen { u.surface.fill_round(IRect { x: inner.x, y, w: line, h: high }, 5, u.theme.accent) }
+        let ink = if chosen { 0xffffff } else { u.theme.text }
+        u.surface.clip = was.clip(inner).clip(IRect { x: inner.x, y, w: line - 8, h: high })
+        let _ = u.surface.text(u.font, inner.x + 8, y + 6, u.shown.nodes[i].items[k.to_u64()], ink)
+        u.surface.clip = was.clip(inner)
+        k += 1
+    }
+    if all > inner.h {
+        let size = std.num.max(inner.h * inner.h / all, 16)
+        let y = inner.y + (inner.h - size) * top / (all - inner.h)
+        u.surface.fill_round(IRect { x: inner.x + inner.w - 5, y, w: 4, h: size }, 2, u.theme.text)
+    }
+    u.surface.clip = was
+}
+
+priv fn Ui.paint_input<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {
+    u.surface.frame(r, 8, u.theme.field, ring)
+    let x = r.x + PAD - shift_of(u, i)
+    let y = r.y + (r.h - u.font.height()) / 2
+    let caret = u.font.width(u.shown.nodes[i].text[0..if ring.is_some() { u.caret } else { 0 }])
+    let was = u.surface.clip
+    u.surface.clip = was.clip(IRect { x: r.x + PAD, y: r.y, w: r.w - 2 * PAD, h: r.h })
+    let _ = u.surface.text(u.font, x, y, u.shown.nodes[i].text, u.theme.text)
+    if ring.is_some() { u.surface.fill_rect(IRect { x: x + caret, y, w: CARET, h: u.font.height() }, u.theme.accent) }
+    u.surface.clip = was
+}

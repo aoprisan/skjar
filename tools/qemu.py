@@ -18,10 +18,13 @@ import concurrent.futures, glob, json, os, re, shutil, socket, struct, subproces
 
 W, H = 1280, 800
 OUT = os.path.abspath("out/qemu")
-APPS = ["counter", "outputs"]
+APPS = ["counter", "outputs", "widgets"]
 MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
+# What the `widgets` lane does, in the words of skjar's `events_of`.
+FORM = ["drag:507,86,1000,86", "drag:300,330,300,230", "300,216", "wheel:300,216,-2", "300,216", "673,253", "900,330",
+        "type:-7", "backspace", "home", "type:x"]
 INIT = r"""#!/bin/sh
 export PATH=/bin
 mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
@@ -47,6 +50,7 @@ SCRIPTS = {
     "mark": "clear; echo console works $((6*7)); echo $((6*7)) > /tmp/mark\n",
     "ui": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "brief": "counter --screen /dev/dri/card0 /dev/tty 1 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "bare": "counter --child /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
 }
 
@@ -141,10 +145,10 @@ def read_ppm(path):
     return w, h, px
 
 
-def render(name, *events):
-    """What the counter draws headless after these events."""
-    run(os.path.abspath("out/counter"), str(W), str(H), *events, capture_output=True)
-    os.replace("counter.png", f"{OUT}/{name}.png")
+def render(name, *events, app="counter"):
+    """What the app draws headless after these events."""
+    run(os.path.abspath(f"out/{app}"), str(W), str(H), *events, capture_output=True)
+    os.replace(f"{app}.png", f"{OUT}/{name}.png")
     return read_png(f"{OUT}/{name}.png")
 
 
@@ -383,45 +387,87 @@ def mouse(t):
 
 
 def tablet(t):
-    def move(x, y):
-        t.g.send(*[("abs", {"axis": a, "value": round(v * 32767 / (n - 1))}) for a, v, n in [("x", x, W), ("y", y, H)]])
-
     t.start("ui")
     for at in [MORE, MORE, TOGGLE]:
-        move(*at)
-        t.g.send(button(True))
-        t.g.send(button(False))
+        click(t, at)
     t.logs("clicks land where the tablet points", "n 2, dim true")
     t.sees("the screen agrees", t.frames["pointed"], TOGGLE)
-    move(W - 1, H - 1)
+    tablet_to(t, (W - 1, H - 1))
     time.sleep(0.5)
     t.check("a cursor at the last pixel hurts nothing", "running" in t.g.sh("cat /tmp/log") and t.g.sh("pid_of --child") != "")
 
 
-def touch(t):
-    ids = iter(range(1, 1000))
+def fingers(t):
+    """Returns what puts a finger down in a slot, moves it, or lifts it."""
+    ids, now = iter(range(1, 1000)), {}
 
-    def finger(slot, down, at=None):
-        kind, id = ("begin", next(ids)) if down else ("end", -1)
-        ev = [("mtt", {"type": kind, "slot": slot, "tracking-id": id, "axis": "x", "value": 0})]
+    def finger(slot, what, at=None):
+        if what != "data":
+            now[slot] = next(ids) if what == "begin" else -1
+        ev = [("mtt", {"type": what, "slot": slot, "tracking-id": now[slot], "axis": "x", "value": 0})] if what != "data" else []
         for axis, v, n in [("x", at[0], W), ("y", at[1], H)] if at else []:
-            ev.append(("mtt", {"type": "data", "slot": slot, "tracking-id": id, "axis": axis, "value": round(v * 32767 / (n - 1))}))
+            ev.append(("mtt", {"type": "data", "slot": slot, "tracking-id": now[slot], "axis": axis, "value": round(v * 32767 / (n - 1))}))
         t.g.send(*ev)
+    return finger
 
+
+def tablet_to(t, at):
+    t.g.send(*[("abs", {"axis": a, "value": round(v * 32767 / (n - 1))}) for a, v, n in [("x", at[0], W), ("y", at[1], H)]])
+
+
+def click(t, at):
+    tablet_to(t, at)
+    t.g.send(button(True))
+    t.g.send(button(False))
+
+
+def touch(t):
+    finger = fingers(t)
     t.start("ui")
-    finger(0, True, MORE)
-    finger(0, False)
+    finger(0, "begin", MORE)
+    finger(0, "end")
     t.logs("a tap", "n 1, dim false")
     # The kernel leaves out a position that hasn't changed since the slot's last contact.
-    finger(0, True, MORE)
-    finger(0, False)
+    finger(0, "begin", MORE)
+    finger(0, "end")
     t.logs("a second tap on the same spot", "n 2, dim false")
-    finger(0, True, TOGGLE)
-    finger(1, True, MORE)
-    finger(1, False)
-    finger(0, False)
+    finger(0, "begin", TOGGLE)
+    finger(1, "begin", MORE)
+    finger(1, "end")
+    finger(0, "end")
     t.logs("a second finger doesn't disturb the first", "n 2, dim true")
     t.sees("the screen agrees, with no cursor", t.frames["pointed"])
+
+
+def widgets(t):
+    finger = fingers(t)
+    t.start("form")
+    finger(0, "begin", (507, 86))
+    finger(0, "data", (700, 200))
+    finger(0, "data", (1000, 86))
+    finger(0, "end")
+    t.logs("a finger drags the slider, also from beside it", "volume 78,")
+    finger(0, "begin", (300, 330))
+    finger(0, "data", (300, 230))
+    finger(0, "end")
+    finger(0, "begin", (300, 216))
+    finger(0, "end")
+    t.logs("a finger scrolls the list, then picks the row now under it", "picked Option.Some { value: 3 }")
+    tablet_to(t, (300, 216))
+    for _ in range(2):
+        t.g.send(button(True, "wheel-down"))
+        t.g.send(button(False, "wheel-down"))
+    click(t, (300, 216))
+    t.logs("the wheel scrolls it to its end", "picked Option.Some { value: 7 }")
+    click(t, (673, 253))
+    click(t, (900, 330))
+    for k in ["minus", "7", "backspace", "home", "x"]:
+        t.g.press(k)
+    t.logs("a checkbox, and typing with Backspace and Home", 'name xskjar-, on [true, true, false]')
+    t.sees("the screen agrees", t.frames["form"], (900, 330))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
 
 
 def keys(t):
@@ -479,6 +525,8 @@ def switch(t):
 LANES = {
     killed: [], told: [], stuck: [], unsupervised: [], keys: [], switch: [],
     mouse: ["virtio-mouse-pci"], tablet: ["virtio-tablet-pci"], touch: ["virtio-multitouch-pci"],
+    # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
+    widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
@@ -506,6 +554,7 @@ def main():
         "pointed": render("pointed", more, more, toggle),
         "keyed": render("keyed", "tab", "tab", "enter", "enter", "enter", "backtab", "enter"),
         "twenty": render("twenty", "tab", "tab", *["enter"] * 20),
+        "form": render("form", *FORM, app="widgets"),
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.

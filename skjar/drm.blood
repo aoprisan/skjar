@@ -133,13 +133,17 @@ priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel, std.Unsafe } fail
 
 /// What the back buffer is missing. With two buffers it last saw the frame before the one on
 /// screen, so it needs that frame's damage as well as the new one's.
-@derive(Copy, Eq, Show)
-pub struct Behind { priv last: IRect }
+@derive(Eq, Show)
+pub struct Behind { priv last: Damage }
 
 /// Both buffers start with nothing in them.
-pub fn Behind.new(area: IRect) -> Behind { Behind { last: area } }
+pub fn Behind.new(area: IRect) -> Behind { Behind { last: Damage.of(area) } }
 
-pub fn Behind.next(mut b: Behind, damage: IRect) -> IRect { std.mem.replace(mut b.last, damage).cover(damage) }
+pub fn Behind.next(mut b: Behind, damage: Damage) -> Damage {
+    let all = std.mem.replace(mut b.last, damage.clone())
+    all.add_all(damage)
+    all
+}
 
 priv linear struct Buffer { fb: u32, handle: u32, map: Scanout }
 
@@ -233,10 +237,11 @@ pub fn Display.fd(d: Display) -> i32 { d.card.borrow().raw_fd() }
 
 /// Copies what changed into the back buffer and asks for a flip. It is on screen once `finish`
 /// says so; until then there is no buffer to draw into.
-pub fn Display.flip(mut d: Display, src: Surface, damage: IRect) needs { Kernel, std.Unsafe } fails { ScreenError } {
+pub fn Display.flip(mut d: Display, src: Surface, damage: Damage) needs { Kernel, std.Unsafe } fails { ScreenError } {
     assert !d.pending
-    let area = d.behind.next(damage)
-    if d.odd_next { d.odd.map.present(src, area, false) } else { d.even.map.present(src, area, false) }
+    for r in d.behind.next(damage).boxes_view() {
+        if d.odd_next { d.odd.map.present(src, r, false) } else { d.even.map.present(src, r, false) }
+    }
     let f = PageFlip { crtc: d.at.crtc, fb: if d.odd_next { d.odd.fb } else { d.even.fb }, flags: DRM_FLIP_EVENT }
     let _ = Kernel.page_flip(d.fd(), DRM_PAGE_FLIP, mut f) catch { std.os.Errno { code } => fail ScreenError { what: .Flip, code } }
     d.pending = true

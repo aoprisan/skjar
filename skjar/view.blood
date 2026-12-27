@@ -1,8 +1,9 @@
-/// The Elm-style tree. `draw(state, mut view)` declares every node; nodes hold a message value, not
-/// a callback, because Blood can't store a closure that captures.
+/// The Elm-style tree. `draw(state, mut view)` declares every node. A node holds a message, or for
+/// widgets with a value a plain function from the new value to a message; it can't be a closure
+/// that captures, because Blood can't store one.
 namespace skjar
 
-@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Button, Toggle }
+@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Button, Toggle, Check, Bar, Slider, List, Input }
 
 @derive(Copy, Eq, Show) pub enum Size { Fit, Fill, Px { n: i64 } }
 
@@ -12,30 +13,55 @@ namespace skjar
     pub bg: Option<u32> = .None
 }
 
+/// What using a node sends.
+pub enum Act<Msg> {
+    None
+    Send { msg: Msg }
+    /// A slider's new value.
+    Slide { make: fn(i64) -> Msg }
+    /// The index of a list's item.
+    Pick { make: fn(u64) -> Msg }
+    /// An input's whole new text.
+    Edit { make: fn(move str) -> Msg }
+}
+
 pub struct Node<Msg> {
     pub kind: Kind, pub key: str, pub parent: u64
     /// One past this node's last descendant.
     pub end: u64
-    pub look: Box, pub text: str, pub on: bool, pub msg: Option<Msg>
+    pub look: Box, pub text: str, pub on: bool
+    /// 0..=max for a bar or slider; the selected index, or -1, for a list.
+    pub value: i64, pub max: i64
+    pub items: Vec<str>
+    pub act: Act<Msg>
     pub rect: IRect
 }
+
+/// Whether Tab stops here and a tap means something.
+pub fn Node.is_stop<Msg>(n: Node<Msg>) -> bool { match n.act { .None => false, _ => true } }
 
 pub struct View<Msg> { pub nodes: Vec<Node<Msg>>, priv open: Vec<u64> }
 
 pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
-priv fn add<Msg>(mut v: View<Msg>, kind: Kind, key: str, look: Box, text: str, on: bool, move msg: Option<Msg>) -> u64 {
-    let at = v.nodes.len()
-    let parent = if v.open.is_empty() { 0 } else { v.open[v.open.len() - 1] }
-    v.nodes.push(Node {
-        kind, key: key.clone(), parent, end: at + 1, look, text: text.clone(), on, msg: move msg
+priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
+    Node {
+        kind, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), on: false, value: 0, max: 0, items: [], act: move act
         rect: IRect { x: 0, y: 0, w: 0, h: 0 }
-    })
+    }
+}
+
+priv fn add<Msg>(mut v: View<Msg>, move new: Node<Msg>) -> u64 {
+    let at = v.nodes.len()
+    let n = move new
+    n.parent = if v.open.is_empty() { 0 } else { v.open[v.open.len() - 1] }
+    n.end = at + 1
+    v.nodes.push(move n)
     at
 }
 
 priv fn group<Msg>(mut v: View<Msg>, kind: Kind, key: str, look: Box, body: (mut View<Msg>) -> ()) {
-    let at = add(mut v, kind, key, look, "", false, .None)
+    let at = add(mut v, node(kind, key, look, "", .None))
     v.open.push(at)
     body(mut v)
     v.open.truncate(v.open.len() - 1)
@@ -51,18 +77,73 @@ pub fn View.row<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>
 }
 
 pub fn View.label<Msg>(mut v: View<Msg>, key: str, text: str) {
-    let _ = add(mut v, .Label, key, Box {}, text, false, .None)
+    let _ = add(mut v, node(.Label, key, Box {}, text, .None))
 }
 
 pub fn View.button<Msg>(mut v: View<Msg>, key: str, text: str, move msg: Msg) {
-    let _ = add(mut v, .Button, key, Box { pad: 12, radius: 8 }, text, false, .Some(move msg))
+    let _ = add(mut v, node(.Button, key, Box { pad: 12, radius: 8 }, text, .Send { msg: move msg }))
 }
 
 pub fn View.toggle<Msg>(mut v: View<Msg>, key: str, on: bool, move msg: Msg) {
-    let _ = add(mut v, .Toggle, key, Box {}, "", on, .Some(move msg))
+    let n = node(.Toggle, key, Box {}, "", .Send { msg: move msg })
+    n.on = on
+    let _ = add(mut v, move n)
+}
+
+pub fn View.check<Msg>(mut v: View<Msg>, key: str, text: str, on: bool, move msg: Msg) {
+    let n = node(.Check, key, Box {}, text, .Send { msg: move msg })
+    n.on = on
+    let _ = add(mut v, move n)
+}
+
+/// A checkbox for each item, one under the other, with keys `key/0`, `key/1` and so on. `flip` gets
+/// the index of the one that was used. An item past the end of `on` is off.
+pub fn View.checks<Msg>(mut v: View<Msg>, key: str, items: [str], on: [bool], flip: (u64) -> Msg) {
+    v.col(key, Box { gap: 10 }) { mut v =>
+        for i in 0..items.len() { v.check("$key/$i", items[i], i < on.len() && on[i], flip(i)) }
+    }
+}
+
+/// Far more steps than pixels, and small enough that no width times it overflows.
+priv const MOST: i64 = 1_000_000_000_000
+
+priv fn measured<Msg>(kind: Kind, key: str, w: Size, value: i64, max: i64, move act: Act<Msg>) -> Node<Msg> {
+    let n = node(kind, key, Box { w }, "", move act)
+    n.max = std.num.clamp(max, 1, MOST)
+    n.value = std.num.clamp(value, 0, n.max)
+    n
+}
+
+/// Shows `value` out of `max`.
+pub fn View.progress<Msg>(mut v: View<Msg>, key: str, w: Size, value: i64, max: i64) {
+    let _ = add(mut v, measured(.Bar, key, w, value, max, .None))
+}
+
+/// Picks a whole number from 0 to `max`, sending one message for each change.
+pub fn View.slider<Msg>(mut v: View<Msg>, key: str, w: Size, value: i64, max: i64, make: fn(i64) -> Msg) {
+    let _ = add(mut v, measured(.Slider, key, w, value, max, .Slide { make }))
+}
+
+/// A list of lines that scrolls when they don't fit, with at most one selected.
+pub fn View.list<Msg>(mut v: View<Msg>, key: str, w: Size, h: Size, items: [str], selected: Option<u64>, make: fn(u64) -> Msg) {
+    let n = node(.List, key, Box { w, h }, "", .Pick { make })
+    n.items = items.to_vec()
+    n.value = match selected { .Some(i) if i < items.len() => i.to_i64(), _ => -1 }
+    let _ = add(mut v, move n)
+}
+
+/// One line of text to edit. Sends the whole text after each change; show it back to keep it.
+pub fn View.input<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(move str) -> Msg) {
+    let _ = add(mut v, node(.Input, key, Box { w }, text, .Edit { make }))
 }
 
 priv fn fixed(s: Size, fit: i64) -> i64 { match s { .Px { n } => n, _ => fit } }
+
+/// Space inside a list's or input's edge.
+priv const EDGE: i64 = 6
+priv const CHECK: i64 = 22
+
+priv fn row_height(font: Font) -> i64 { font.height() + 12 }
 
 /// Two passes: sizes from the leaves up, then positions from the root down. `.Fill` children
 /// share what the others leave.
@@ -72,25 +153,17 @@ pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
         i -= 1
         let look = v.nodes[i].look
         let kind = v.nodes[i].kind
-        let w: i64 = 0
-        let h: i64 = 0
-        if kind == .Label || kind == .Button {
-            w = font.width(v.nodes[i].text)
-            h = font.height()
-        } else if kind == .Toggle {
-            w = 56
-            h = 30
-        } else {
-            let c = i + 1
-            let count: i64 = 0
-            while c < v.nodes[i].end {
-                let r = v.nodes[c].rect
-                if kind == .Col { h += r.h; w = std.num.max(w, r.w) } else { w += r.w; h = std.num.max(h, r.h) }
-                count += 1
-                c = v.nodes[c].end
-            }
-            let gaps = look.gap * std.num.max(count - 1, 0)
-            if kind == .Col { h += gaps } else { w += gaps }
+        let (w, h): (i64, i64) = match kind {
+            .Label => (font.width(v.nodes[i].text), font.height())
+            .Button => (font.width(v.nodes[i].text), font.height())
+            .Toggle => (56, 30)
+            .Check => (CHECK + 10 + font.width(v.nodes[i].text), std.num.max(CHECK, font.height()))
+            .Bar => (200, 8)
+            .Slider => (200, 24)
+            .List => (200, 5 * row_height(font) + 2 * EDGE)
+            .Input => (200, font.height() + 20)
+            .Col => v.around(i)
+            .Row => v.around(i)
         }
         v.nodes[i].rect = IRect { x: 0, y: 0, w: fixed(look.w, w + 2 * look.pad), h: fixed(look.h, h + 2 * look.pad) }
     }
@@ -133,4 +206,21 @@ pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
             c = v.nodes[c].end
         }
     }
+}
+
+/// The size of a row or column's children together, with their gaps.
+priv fn View.around<Msg>(v: View<Msg>, i: u64) -> (i64, i64) {
+    let col = v.nodes[i].kind == .Col
+    let w: i64 = 0
+    let h: i64 = 0
+    let count: i64 = 0
+    let c = i + 1
+    while c < v.nodes[i].end {
+        let r = v.nodes[c].rect
+        if col { h += r.h; w = std.num.max(w, r.w) } else { w += r.w; h = std.num.max(h, r.h) }
+        count += 1
+        c = v.nodes[c].end
+    }
+    let gaps = v.nodes[i].look.gap * std.num.max(count - 1, 0)
+    if col { (w, h + gaps) } else { (w + gaps, h) }
 }

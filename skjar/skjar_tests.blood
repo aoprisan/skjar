@@ -19,7 +19,7 @@ priv fn draw(s: State, mut v: View<Msg>) {
     }
 }
 
-priv fn frame(mut u: Ui<Msg>, s: State) -> IRect {
+priv fn frame(mut u: Ui<Msg>, s: State) -> Damage {
     let v = View.new<Msg>()
     draw(s, mut v)
     u.show(move v)
@@ -57,10 +57,11 @@ test "layout: fill pushes the toggle to the right edge" {
 test "an unchanged tree has no damage, a changed one only its own" {
     provide { std.sys.SystemFs } {
         let u = Ui.new<Msg>(320, 200, inter()?)
-        assert frame(mut u, State {}) == u.surface.bounds()
+        assert frame(mut u, State {}) == Damage.of(u.surface.bounds())
         assert frame(mut u, State {}).is_empty()
         let d = frame(mut u, State { on: true })
-        assert u.rect_of("flip") == .Some(d)
+        let .Some(r) = u.rect_of("flip") else { assert false; return }
+        assert d == Damage.of(r)
     }
 }
 
@@ -210,7 +211,9 @@ test "two buffers fed only damage always show the whole frame" {
             let _ = u.event(.Tab)
             let d = frame(mut u, State { n: i.to_i64() * 37, on: i % 3 == 0 })
             let area = behind.next(d)
-            if odd_next { odd.present(u.surface, area, false) } else { even.present(u.surface, area, false) }
+            for r in area.boxes_view() {
+                if odd_next { odd.present(u.surface, r, false) } else { even.present(u.surface, r, false) }
+            }
             if !holds(fd, if odd_next { page } else { 0 }, u.surface) { good = false }
             odd_next = !odd_next
         }
