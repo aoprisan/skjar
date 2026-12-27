@@ -40,7 +40,7 @@ Every widget is in [`apps/widgets/main.blood`](apps/widgets/main.blood), and [`a
 ## Work on skjar itself
 
 ```sh
-blood pkg lock
+blood pkg fetch
 blood check --all-errors && blood test && blood lint
 mkdir -p out
 blood build hello.main -o out/hello                                  # the smallest program, for a display only
