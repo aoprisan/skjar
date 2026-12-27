@@ -333,11 +333,32 @@ Headless: random taps never lose unsaved text without "Don't save", and the file
 
 Limits:
 
-- A crash, a kill or a power cut loses what wasn't saved.
+- A crash, a kill or a power cut loses what wasn't saved. Phase 18 adds drafts.
 - Notes over 1 MB aren't opened. A letter typed into 200 kB took 12 ms headless.
 - Tabs, line ends from Windows and letters that the font lacks don't show, but stay in the file.
 - No subfolders, and no renaming or deleting.
-- No Ctrl-S.
+- No Ctrl-S. Phase 18 adds it.
+
+## Phase 18: Ctrl-S and drafts. Done headless and in QEMU, not yet on hardware
+
+- `Event.Save` is Ctrl-S. Like Escape it is the program's: `Ui` does nothing with it. In `notes` it is the Save button, and in the dialog for the name it accepts that.
+- While something isn't saved, `notes --screen` keeps a draft: one second after the last change, and every five seconds while typing goes on. It is dropped once the note is saved or given up.
+- If the program ended without being asked to, the next start shows the text again, under its name. Save then asks only if the note's file was changed meanwhile.
+- A draft is `.draft-N` in the notes' folder, for its owner only. Each running `notes` locks one of its own.
+- If no draft can be written, the page says "Not saved, no draft", and it tries again every five seconds.
+- It replaces the file `Unsaved 1` of Phase 17: when the display fails, the draft is written once more.
+- `Screen.next` takes `within`, the longest it may wait, so that a program can do something at a given time.
+
+Headless: when drafts are written and dropped, what comes back, and that two programs don't share one. In QEMU 8.2, the lane `drafts` kills the UI and gets the text back, then kills the whole machine and finds note and draft on its ext4 disk.
+
+Limits:
+
+- Up to five seconds of typing can be lost.
+- The page waits while the disk writes. On a slow card that may be felt; not measured.
+- Not tried on FAT, as on most USB sticks. It has no journal, so a power cut may do more harm there.
+- An empty lock file, `..draft-1.lock`, stays in the folder.
+- If several programs crashed at once, each start brings back one draft.
+- Undo doesn't go back to before a crash.
 
 ## Known limits today
 

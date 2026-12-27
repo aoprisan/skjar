@@ -24,7 +24,8 @@ priv fn list(folder: str) -> Msg needs { std.sys.Fs } {
     let names: Vec<str> = []
     for f in found {
         if (f.kind != .File && f.kind != .Symlink) || f.name.starts_with(".") || !f.name.ends_with(".txt") || f.name.len() < 5 { continue }
-        names.push(f.name[0..f.name.len() - 4].clone())
+        let name = f.name[0..f.name.len() - 4].clone()
+        if wrong_with(name).is_none() { names.push(move name) }
     }
     std.sort.sort_by_key(mut names, { n => n.clone() })
     .Listed { names }
@@ -69,15 +70,66 @@ priv fn holds(path: str, old: Option<str>) -> bool needs { std.sys.Fs } {
     now == .Some(text.clone())
 }
 
-/// Saves a text whose program is about to end under a name nothing has yet.
-fn rescue(folder: str, text: str) -> Option<str> needs { std.sys.Fs } {
-    for n in 1u64..1000 {
-        let name = "Unsaved $n"
-        match store(folder, name, text, .None, false) {
-            .Saved { .. } => return .Some(path_of(folder, name))
-            .Taken { .. } => continue
-            _ => return .None
+/// A draft's file, which no other `notes` uses while this one has it. Both are there, or neither.
+linear struct Slot { path: Option<str>, lock: Option<std.sys.Fs.Lock> }
+
+priv fn no_slot() -> Slot { Slot { path: .None, lock: .None } }
+
+/// One with a draft from a run that ended badly, or else a free one. Empty if the folder can't be
+/// written, or too many run at once.
+fn open_slot(folder: str) -> Slot needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return no_slot() }
+    for left in [true, false] {
+        for n in 1u64..10 {
+            let path = "$folder/.draft-$n"
+            let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return no_slot() }
+            // One that this version can't read isn't written over.
+            if (left && !there) || (there && read_draft(path).is_none()) { continue }
+            let got = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return no_slot() }
+            match move got {
+                .Some(lock) => return Slot { path: .Some(path), lock: .Some(move lock) }
+                .None => continue
+            }
         }
     }
-    .None
+    no_slot()
+}
+
+fn Slot.close(move s: Slot) needs { std.sys.Fs } {
+    let Slot { lock, .. } = move s
+    match move lock { .Some(l) => l.release(), .None => {} }
+}
+
+fn read_draft(path: str) -> Option<Draft> needs { std.sys.Fs } {
+    let all: Option<str> = try std.sys.Fs.read_text(path)
+    match all { .Some(t) => decode_draft(t), .None => .None }
+}
+
+/// The draft, unless its note was saved after all and only the draft was still there.
+fn bring_back(folder: str, path: str) -> Option<Draft> needs { std.sys.Fs } {
+    let .Some(d) = read_draft(path) else { return .None }
+    if d.name != "" && holds(path_of(folder, d.name), .Some(d.text.clone())) { return .None }
+    .Some(d)
+}
+
+/// Does what the draft needs now, and returns when to ask again.
+fn keep_draft(mut p: Pace, mut s: State, path: str, now: u64) -> Option<u64> needs { std.sys.Fs } {
+    match p.step(s, now) {
+        .Rest => .None
+        .Wait { ns } => .Some(ns)
+        .Write => {
+            let d = s.draft()
+            let ok = (try std.sys.Fs.write(path, std.bytes.of_str(d.encode()))).is_ok()
+            s.bare = !ok
+            if ok { p.done(.Some(move d)) } else { p.failed(now) }
+            // Shows at once whether it worked.
+            .Some(0)
+        }
+        .Drop => {
+            // One that can't be removed is at worst brought back once more.
+            let _ = (try std.sys.Fs.remove(path)).is_ok()
+            p.done(.None)
+            .None
+        }
+    }
 }

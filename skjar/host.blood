@@ -42,8 +42,9 @@ pub fn Patience.new(limit_ns: u64) -> Patience needs { std.sys.Clock } { Patienc
 
 /// Like `Screen.wait`, but `.None` once there was no input for too long. Time doesn't count while
 /// another console shows, and moving the mouse does as input though it may cause no event.
-/// `soon`, as from `Ui.is_moving`, makes it return in time for the next frame.
-pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false) -> Option<Vec<Event>>
+/// `soon`, as from `Ui.is_moving`, makes it return in time for the next frame. `within` is the longest
+/// it may take in nanoseconds, also while another console shows.
+pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false, within: Option<u64> = .None) -> Option<Vec<Event>>
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
@@ -55,6 +56,7 @@ pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false) -> Option
     if !away && p.hold.left(std.sys.Clock.now()) is .Some(ns) { left = .Some(std.num.min(left ?? ns, ns)) }
     // With a flip on its way the display itself sets the pace.
     if soon && s.is_ready() { left = .Some(std.num.min(left ?? FRAME, FRAME)) }
+    if within is .Some(ns) { left = .Some(std.num.min(left ?? ns, ns)) }
     let seat = s.seat
     let events = s.wait(left)?
     if away || s.seat != seat || !events.is_empty() { p.last = std.sys.Clock.now() }
@@ -102,7 +104,7 @@ priv const FRAME: u64 = 16_666_667
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
 /// name, `X,Y` for a click, `tap:X,Y` for a finger's, `hold:X,Y` for one that stays for half a
 /// second and `slide:X,Y` for where it goes and lifts then, `double:X,Y`, `drag:X,Y,X,Y`,
-/// `wheel:X,Y,STEPS`, `zoom:STEPS`, `type:TEXT`, `all`, `cut`, `copy`, `paste`, `undo`, `redo`, and `select:KEY` for a key
+/// `wheel:X,Y,STEPS`, `zoom:STEPS`, `type:TEXT`, `all`, `cut`, `copy`, `paste`, `undo`, `redo`, `save`, and `select:KEY` for a key
 /// with Shift.
 pub fn events_of(word: str) -> Option<Vec<Event>> {
     let at = word.find(":") catch { std.NotFound { .. } => word.len() }
@@ -154,6 +156,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         "backtab" => .BackTab
         "enter" => .Activate
         "escape" => .Escape
+        "save" => .Save
         "left" => .Key { key: .Left }
         "right" => .Key { key: .Right }
         "up" => .Key { key: .Up }

@@ -44,6 +44,8 @@ namespace skjar
     Select { key: Key }
     /// Ctrl with A, X, C, V, Z or Y.
     Edit { edit: Edit }
+    /// Ctrl-S. Means nothing to `Ui`: a program that can save does so.
+    Save
 }
 
 @derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, WordLeft, WordRight, Top, Bottom }
@@ -649,6 +651,7 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             u.edit(i, edit)
         }
         .Escape => u.leave()
+        .Save => .None
     }
 }
 

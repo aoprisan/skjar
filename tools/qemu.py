@@ -50,7 +50,7 @@ PS1= exec setsid sh -c 'exec </dev/ttyS0 >/dev/ttyS0 2>&1; stty -echo; echo gues
 # Runs on the guest's serial line: Ubuntu's busybox has no pgrep.
 PID_OF = r"""#!/bin/sh
 for p in /proc/[0-9]*; do
-  case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *"counter $1 "*|*"hwtest $1 "*) echo ${p#/proc/};; esac
+  case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *"counter $1 "*|*"notes $1 "*|*"hwtest $1 "*) echo ${p#/proc/};; esac
 done
 """
 # Typed by name, so that the test needs few keys. `mark` proves the keyboard and the screen work.
@@ -1051,6 +1051,58 @@ def filing(t):
     t.back("after Escape")
 
 
+def drafts(t):
+    """Ctrl-S, and what is typed survives a crash of the UI and a power cut, on a real file system."""
+    disk = f"{OUT}/drafts.img"
+    if os.path.exists(disk):
+        os.remove(disk)
+    run("truncate", "-s", "32M", disk)
+    run("mke2fs", "-q", "-t", "ext4", disk)
+    t.g.ask("blockdev-add", **{"driver": "raw", "node-name": "notes", "file": {"driver": "file", "filename": disk}})
+    t.g.ask("device_add", driver="virtio-blk-pci", drive="notes", id="notes")
+    t.g.until("ls /dev/vda 2>&1", "/dev/vda\n")
+    t.check("the disk is there", "notes-files ext4" in t.g.sh(f"mkdir -p {NOTES}; mount -t ext4 /dev/vda {NOTES}; cat /proc/mounts"))
+
+    def drafted(text):
+        # Its last line, once the pause after typing is over.
+        t.g.until(f"tail -n 1 {NOTES}/.draft-1 2>&1; echo", text)
+
+    t.start("page")
+    # Backwards from the page's start is its end: the text.
+    t.g.press("shift", "tab")
+    t.g.type("milk")
+    drafted("milk")
+    t.kill("KILL", "--child")
+    t.ended(1)
+    t.start("page")
+    t.check("after a crash the text comes back", "brought back" in t.g.sh("cat /tmp/log"))
+    time.sleep(1)
+    t.g.shot("back")
+    t.g.press("esc")
+    t.g.press("shift", "tab")
+    t.g.press("ctrl", "s")
+    time.sleep(0.5)
+    t.g.type("list")
+    t.g.press("ctrl", "s")
+    t.logs("Ctrl-S asks for a name, and takes it", "saved list.")
+    got = t.g.sh(f"cat {NOTES}/list.txt; echo .; ls -A {NOTES}")
+    t.check(f"the file has it, and the draft is gone: {got!r}", "milk." in got and "draft-1\n" not in got.replace("\r", ""))
+    t.g.type("x")
+    t.logs("the text has the focus again", "x")
+    t.g.press("ctrl", "s")
+    t.logs("Ctrl-S again asks nothing", "saved list.")
+    t.g.type("yz")
+    drafted("yz")
+    t.g.qemu.kill()
+    t.g.qemu.wait()
+    # Plays back the journal, as mounting would. 1 is "errors corrected".
+    code = subprocess.run(["e2fsck", "-fy", disk], capture_output=True).returncode
+    cat = lambda name: run("debugfs", "-R", f"cat /{name}", disk, capture_output=True, text=True).stdout
+    note, draft = cat("list.txt"), cat(".draft-1")
+    t.check(f"after a power cut the note is as saved, and the draft has the rest: {code}, {note!r}, {draft!r}",
+            code < 4 and sorted(note) == sorted("milkx") and draft.startswith(f"notes draft 1\nlist\n5\n{note}") and sorted(draft.split("5\n", 1)[1][5:]) == sorted("milkxyz"))
+
+
 def popups(t):
     """A drop-down, a dialog and a notice."""
     size = SIZES[popups]
@@ -1370,12 +1422,12 @@ LANES = {
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
-    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], filing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
+    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], filing: ["virtio-multitouch-pci"], drafts: ["virtio-keyboard-pci"], popups: ["virtio-multitouch-pci"],
     dense: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
-SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), filing: (640, 360), popups: (640, 480)}
+SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), filing: (640, 360), drafts: (640, 360), popups: (640, 480)}
 
 
 def direct(vmlinuz, old=False, more="", size=(W, H)):
@@ -1421,7 +1473,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, popups, dense))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, drafts, popups, dense))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

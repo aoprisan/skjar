@@ -3,7 +3,9 @@
 ///
 /// `notes --screen [CARD [TTY [SECONDS [SCALE]]]]` runs on the display, with the same arguments as
 /// `widgets`, but goes on without input while something isn't saved. Escape ends it, and asks first
-/// then. `notes [WIDTH HEIGHT [EVENT...]]` draws headless and writes `notes.png`. It does save and open.
+/// then. A draft of that is in FOLDER, too, and comes back if the program ended without being asked to.
+/// `notes [WIDTH HEIGHT [EVENT...]]` draws headless and writes `notes.png`. It does
+/// save and open, but has no drafts.
 namespace notes
 
 fn show(mut u: skjar.Ui<Msg>, s: State, folder: str, now: Option<u64> = .None) -> skjar.Damage {
@@ -25,7 +27,10 @@ fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> needs { std.sys.Fs } fails { Fault } 
 
 /// Takes one event, with the jobs it causes. False means that this was the end.
 fn take(mut u: skjar.Ui<Msg>, mut s: State, folder: str, e: skjar.Event) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let msg = if e == .Escape && !u.wants_escape() { Option.Some(Msg.Leave) } else { u.event(e) }
+    let msg = if e == .Escape && !u.wants_escape() { Option.Some(Msg.Leave) }
+        else if e == .Save && s.ask == .None { Option.Some(Msg.Save) }
+        else if e == .Save && s.ask == .Name { Option.Some(Msg.Name) }
+        else { u.event(e) }
     while msg is .Some(m) {
         let job = update(mut s, m)
         match m {
@@ -79,27 +84,42 @@ fn child(folder: str, card: str, path: str, patience: u64, scale: Option<i64>)
     u.set_scale(scale ?? screen.scale())
     std.sys.Stdio.eprintln("notes: running")
     let s = State {}
-    let ran = try run(mut screen, mut u, mut s, folder, patience * 1_000_000_000)
-    screen.close()
-    // The display is gone, but not the text.
-    if ran.is_err() && s.is_unsaved() {
-        let to = rescue(folder, s.text) ?? "nowhere: that failed, too"
-        std.sys.Stdio.eprintln("notes: the text that wasn't saved is in $to")
+    let pace = Pace {}
+    let slot = open_slot(folder)
+    let draft = slot.path.clone()
+    if draft is .Some(p) {
+        if bring_back(folder, p) is .Some(d) {
+            std.sys.Stdio.eprintln("notes: brought back a draft.")
+            pace.done(.Some(d.clone()))
+            let _ = update(mut s, .Back { draft: d })
+        }
+    } else {
+        std.sys.Stdio.eprintln("notes: can't keep drafts in $folder")
+        s.bare = true
     }
+    let ran = try run(mut screen, mut u, mut s, folder, mut pace, draft, patience * 1_000_000_000)
+    screen.close()
+    if draft is .Some(p) {
+        // Whoever left was asked. If the display failed, nobody was.
+        if ran.is_ok() || !s.is_unsaved() { let _ = (try std.sys.Fs.remove(p)).is_ok() }
+        else if (try std.sys.Fs.write(p, std.bytes.of_str(s.draft().encode()))).is_ok() { std.sys.Stdio.eprintln("notes: what wasn't saved comes back at the next start") }
+    }
+    slot.close()
     if ran is .Err(e) { fail Fault { msg: e.message() } }
 }
 
-fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, mut s: State, folder: str, patience_ns: u64)
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, mut s: State, folder: str, mut pace: Pace, draft: Option<str>, patience_ns: u64)
     needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { skjar.ScreenError }
 {
     let patience = skjar.Patience.new(patience_ns)
     loop {
+        let within: Option<u64> = match draft { .Some(path) => keep_draft(mut pace, mut s, path, std.sys.Clock.now()), .None => .None }
         if screen.is_ready() {
             let damage = show(mut u, s, folder, .Some(std.sys.Clock.now()))
             screen.show(mut u.surface, damage)?
         }
-        let .Some(events) = screen.next(mut patience, u.is_moving())? else {
+        let .Some(events) = screen.next(mut patience, u.is_moving(), within)? else {
             // Somebody typed, so the devices work. They may be thinking.
             if s.is_unsaved() { patience = skjar.Patience.new(patience_ns); continue }
             std.sys.Stdio.eprintln("notes: no input, ending")

@@ -131,6 +131,16 @@ test "undo: any edits, all taken back give the first text, and all redone the la
     }
 }
 
+test "ctrl-s is an event of its own, once, and changes nothing in an input" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert play(mut d, mut s, [(1, 29, 1), (1, 31, 1), (1, 31, 2), (1, 31, 0), (1, 29, 0), (1, 31, 1)]) == [Event.Save, .Char { c: 115, again: false }]
+    provide { std.sys.SystemFs } {
+        let (u, f) = editor("abc")?
+        assert act_out(mut u, mut f, ["save"]).is_empty() && f.text == "abc"
+    }
+}
+
 test "undo: ctrl-z, ctrl-y and ctrl-shift-z; old changes are forgotten, the newest never" {
     let d = device(.None)
     let s = Seat.new(10, 10)

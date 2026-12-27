@@ -38,8 +38,9 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/hwtest/ui.blood` | The pages. Pure |
 | `apps/hwtest/main.blood` | Which process does what, and the UI's loop |
 | `apps/notes/page.blood` | The page, its dialogs, and which `Job` a message causes. Pure |
-| `apps/notes/store.blood` | Does the jobs: notes as files, never over another program's change unasked |
-| `apps/notes/main.blood` | Its loop, and headless runs, which save for real: give them a `--folder` |
+| `apps/notes/draft.blood` | What a draft holds, and when to write it. Pure |
+| `apps/notes/store.blood` | Does the jobs: notes and drafts as files, never over another program's change unasked |
+| `apps/notes/main.blood` | Its loop, and headless runs, which save for real, without drafts: give them a `--folder` |
 | `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
 | `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter, the widgets and the notes by every input, switches consoles, turns the panel, makes it small and dense, does without DRM, kills the UI and the hardware test's backend, compares screens |

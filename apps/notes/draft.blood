@@ -1,0 +1,70 @@
+/// A copy of what isn't saved yet, for when the program or the power ends first: what is in it, and
+/// when to write it. Pure.
+namespace notes
+
+/// Enough to go on as if nothing had happened: `saved` is what the note's own file held.
+@derive(Eq, Show) struct Draft { name: str, saved: str, text: str }
+
+priv const HEAD: str = "notes draft 1"
+
+fn Draft.encode(d: Draft) -> str { "$HEAD\n${d.name}\n${d.saved.len()}\n${d.saved}${d.text}" }
+
+fn decode_draft(all: str) -> Option<Draft> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for at in 0..all.len() {
+        if all.byte(at) != 10 { continue }
+        parts.push(all[from..at].clone())
+        from = at + 1
+        if parts.len() == 3 { break }
+    }
+    if parts.len() < 3 || parts[0] != HEAD { return .None }
+    if parts[1] != "" && wrong_with(parts[1]).is_some() { return .None }
+    let long: Option<u64> = try std.num.parse_u64(parts[2])
+    let .Some(n) = long else { return .None }
+    if n > all.len() - from || !all.is_char_boundary(from + n) { return .None }
+    .Some(Draft { name: parts[1].clone(), saved: all[from..from + n].clone(), text: all[from + n..all.len()].clone() })
+}
+
+fn State.draft(s: State) -> Draft { Draft { name: s.name.clone(), saved: s.saved.clone(), text: s.text.clone() } }
+
+priv fn holds_state(d: Option<Draft>, s: State) -> bool {
+    match d { .Some(h) => h.text == s.text && h.name == s.name && h.saved == s.saved, .None => false }
+}
+
+/// Writing waits for the disk, which is less in the way when nobody is typing.
+priv const REST: u64 = 1_000_000_000
+/// But at most this much typing isn't in a draft.
+priv const MOST: u64 = 5_000_000_000
+
+@derive(Copy, Eq, Show) enum Step { Rest, Wait { ns: u64 }, Write, Drop }
+
+@derive(Eq, Show) struct Pace {
+    /// What the draft's file holds, if there is one.
+    held: Option<Draft> = .None
+    seen: Option<Draft> = .None
+    /// When the first and the last change since then were seen.
+    first: Option<u64> = .None, last: u64 = 0
+}
+
+/// What to do now. After `Write` and `Drop`, say with `done` or `failed` how it went.
+fn Pace.step(mut p: Pace, s: State, now: u64) -> Step {
+    if !s.is_unsaved() {
+        p.first = .None
+        p.seen = .None
+        return if p.held.is_some() { .Drop } else { .Rest }
+    }
+    if holds_state(p.held, s) { p.first = .None; p.seen = .None; return .Rest }
+    if !holds_state(p.seen, s) {
+        p.seen = .Some(s.draft())
+        p.last = now
+        if p.first.is_none() { p.first = .Some(now) }
+    }
+    let due = std.num.min(p.last + REST, (p.first ?? now) + MOST)
+    if now >= due { .Write } else { .Wait { ns: due - now } }
+}
+
+fn Pace.done(mut p: Pace, move held: Option<Draft>) { p.held = move held; p.first = .None; p.seen = .None }
+
+/// Tries again, but not at once.
+fn Pace.failed(mut p: Pace, now: u64) { p.first = .Some(now); p.last = now + MOST }

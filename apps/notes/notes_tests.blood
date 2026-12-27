@@ -93,8 +93,6 @@ test "what can't be opened or saved says why, and the text stays" {
         assert !send(mut s, dir.join("raw.txt")?, [.Name])
         assert s.ask == .Trouble && s.text == "x" && s.is_unsaved() && s.next == .Stay
         let _ = send(mut s, folder, [.Cancel])
-        assert rescue(folder, "one") == .Some("$folder/Unsaved 1.txt") && rescue(folder, "two") == .Some("$folder/Unsaved 2.txt")
-        assert std.sys.Fs.read_text(dir.join("Unsaved 1.txt")?)? == "one"
     }
 }
 
@@ -135,6 +133,7 @@ test "whatever is tapped, text goes only after Don't save, and Saved means that 
                     .Lose => [.Keep, .Discard, .Cancel]
                     .Open => [.Pick { at: 0 }, .Pick { at: 1 }, .Load, .Cancel]
                     .Trouble => [.Cancel]
+                    .Back => [.Cancel]
                 }
                 let m = may[t.uint_span(0, may.len() - 1)].clone()
                 if m == .Discard { given_up = true } else if m != .Load && !(m is .Pick(_)) { given_up = false }
@@ -154,4 +153,98 @@ test "whatever is tapped, text goes only after Don't save, and Saved means that 
             true
         }
     }
+}
+
+test "draft: it reads back as written, and anything else is no draft" {
+    verify.property(seed: 42, trials: 200) { mut t =>
+        let parts: Vec<str> = []
+        for _ in 0..2 {
+            let text = ""
+            for _ in 0..t.uint_span(0, 12) { text.push(["a", "ă", "\n", "7", "\r\n", "\t"][t.uint_span(0, 5)]) }
+            parts.push(text)
+        }
+        let d = Draft { name: ["", "My note", "ț 1"][t.uint_span(0, 2)].clone(), saved: parts[0].clone(), text: parts[1].clone() }
+        decode_draft(d.encode()) == .Some(d)
+    }
+    for bad in ["", "notes draft 1", "notes draft 1\n\n5\nabc", "notes draft 1\n\n1\nă", "notes draft 1\n../x\n0\n", "notes draft 2\n\n0\nabc", "notes draft 1\n\n-1\nabc"] {
+        assert decode_draft(bad) is .None
+    }
+}
+
+const SEC: u64 = 1_000_000_000
+
+test "draft: written a second after typing, or every five while it goes on, and dropped once saved" {
+    let (s, p) = (State {}, Pace {})
+    assert p.step(s, 0) == .Rest
+    s.text = "a"
+    assert p.step(s, 10 * SEC) == .Wait { ns: SEC } && p.step(s, 10 * SEC + SEC / 2) == .Wait { ns: SEC / 2 }
+    assert p.step(s, 11 * SEC) == .Write
+    p.done(.Some(s.draft()))
+    assert p.step(s, 12 * SEC) == .Rest
+    // Typing on without a rest.
+    let wrote: Vec<u64> = []
+    for k in 0u64..24 {
+        s.text.push("b")
+        let now = 20 * SEC + k * SEC / 2
+        if p.step(s, now) == .Write { wrote.push(k); p.done(.Some(s.draft())) }
+    }
+    assert wrote == [10u64, 21].to_vec()
+    // The disk is full: not again at once.
+    s.text.push("c")
+    let _ = p.step(s, 40 * SEC)
+    assert p.step(s, 41 * SEC) == .Write
+    p.failed(41 * SEC)
+    assert p.step(s, 41 * SEC) == .Wait { ns: 5 * SEC } && p.step(s, 46 * SEC) == .Write
+    s.saved = s.text.clone()
+    assert p.step(s, 47 * SEC) == .Drop
+    p.done(.None)
+    assert p.step(s, 48 * SEC) == .Rest
+}
+
+test "draft: comes back after a crash, not once saved, and each running program has its own" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.join("new")?
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/a.txt", std.bytes.of_str("old"))?
+        let (s, p) = (State {}, Pace {})
+        let _ = send(mut s, folder, [.Open, .Pick { at: 0 }, .Load, .Wrote { text: "new" }])
+        let one = path_and_close(folder, 1)
+        assert one == ["$folder/.draft-1"].to_vec()
+        assert keep_draft(mut p, mut s, one[0], 0) == .Some(SEC) && bring_back(folder, one[0]).is_none()
+        assert keep_draft(mut p, mut s, one[0], SEC) == .Some(0) && keep_draft(mut p, mut s, one[0], SEC) == .None
+        // Nobody else may read it.
+        assert std.sys.Fs.stat(one[0])?.mode & 0x3f == 0
+        assert std.sys.Fs.read_text("$folder/a.txt")? == "old"
+
+        // It ends here. The next one finds the draft, and a second one beside it a free place.
+        assert path_and_close(folder, 2) == ["$folder/.draft-1", "$folder/.draft-2"].to_vec()
+        let t = State {}
+        let .Some(d) = bring_back(folder, one[0]) else { assert false; return }
+        let _ = send(mut t, folder, [.Back { draft: d }])
+        assert t.ask == .Back && t.text == "new" && t.name == "a" && t.is_unsaved()
+        // It isn't among the notes, and saving needs no question: the file is as it was.
+        let _ = send(mut t, folder, [.Cancel, .Save])
+        assert t.ask == .None && std.sys.Fs.read_text("$folder/a.txt")? == "new"
+        // It ends again, before the draft is dropped. There is nothing to bring back.
+        assert bring_back(folder, one[0]).is_none()
+        let _ = send(mut t, folder, [.Open])
+        assert t.names == ["a"].to_vec()
+
+        // A draft of another version stays as it is.
+        std.sys.Fs.write(one[0], std.bytes.of_str("notes draft 9"))?
+        assert path_and_close(folder, 1) == ["$folder/.draft-2"].to_vec()
+    }
+}
+
+/// Where that many programs at once would have their drafts.
+priv fn path_and_close(folder: str, many: u64) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if many == 0 { return out }
+    let slot = open_slot(folder)
+    out.push(slot.path.clone() ?? "none")
+    for p in path_and_close(folder, many - 1) { out.push(p.clone()) }
+    slot.close()
+    out
 }
