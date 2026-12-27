@@ -1,0 +1,46 @@
+/// Prints a card's connectors, modes and CRTCs, and what skjar would choose. Sets nothing.
+/// `outputs [CARD]`, by default `/dev/dri/card0`.
+namespace outputs
+
+fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fails { skjar.DrmError } {
+    let card = skjar.open_card(path)?
+    let fd = card.borrow().raw_fd()
+    let found = try skjar.Card.scan(fd)
+    let out = "$path\n"
+    if found is .Ok(c) {
+        for id in c.crtcs {
+            let now = skjar.Crtc { id }
+            let state = if (try skjar.Kernel.crtc(fd, skjar.DRM_GETCRTC, mut now)).is_err() { "unreadable" }
+                else if now.mode_valid == 0 { "off" }
+                else { "${now.mode.hdisplay}x${now.mode.vdisplay}, framebuffer ${now.fb}" }
+            out.push("  crtc $id: $state\n")
+        }
+        for o in c.outputs {
+            out.push("  connector ${o.id} ${o.name()}: ${if o.connected { "connected" } else { "disconnected" }}, encoder ${o.encoder}\n")
+            for m in o.modes {
+                let star = if m.kind & skjar.DRM_MODE_PREFERRED != 0 { " preferred" } else { "" }
+                out.push("    ${m.hdisplay}x${m.vdisplay} @ ${m.vrefresh} Hz$star\n")
+            }
+        }
+        out.push(match c.choose() {
+            .Some(at) => "  would use connector ${at.output}, crtc ${at.crtc}, ${at.mode.hdisplay}x${at.mode.vdisplay}\n"
+            .None => "  nothing here to draw on\n"
+        })
+    }
+    let _ = (try std.os.close(move card)).is_ok()
+    let _ = (move found)?
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, skjar.Kernel, std.os.Libc, std.Unsafe } {
+        let args = std.os.args()
+        try {
+            std.sys.Stdio.write_out(report(if args.is_empty() { "/dev/dri/card0" } else { args[0] })?)?
+            0
+        } catch {
+            skjar.DrmError { what, code } => { std.sys.Stdio.eprintln("outputs: ${skjar.DrmError { what, code }.message()}"); 1 }
+            e => { std.sys.Stdio.eprintln("outputs: can't write"); 1 }
+        }
+    }
+}

@@ -5,7 +5,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 ## Blood
 
 - Pinned to **0.0.25**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.25/share/skill/std.sig`.
-- Finish every change with `blood check --all-errors && blood test && blood lint`. Build both apps too: `blood test` doesn't check `main`.
+- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all three apps too: `blood test` doesn't check `main`. After a change to `drm`, `scanout` or `console`, also run `python3 tools/qemu.py`.
 - Don't raise the toolchain pin unless asked.
 
 ## Map
@@ -13,13 +13,15 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | File | Holds |
 |---|---|
 | `skjar/abi.blood` | Kernel constants, `@repr(C)` structs, the `Kernel` extern service |
-| `skjar/scanout.blood` | Mapped scan-out buffer, copy-out in XRGB8888 or RGB565 |
+| `skjar/scanout.blood` | Mapped scan-out buffer, copy-out in XRGB8888 or RGB565; `Scratch`, for arrays the kernel fills |
+| `skjar/drm.blood` | List outputs, set the mode, two dumb buffers, page flips |
 | `skjar/surface.blood` | Shadow surface, clip, fills, blending |
 | `skjar/font.blood` | fbui's `.fbf` bitmap fonts |
 | `skjar/view.blood` | Declared tree and layout |
 | `skjar/ui.blood` | Diff, damage, paint, focus, events |
-| `skjar/console.blood` | Save, supervise, restore |
+| `skjar/console.blood` | Save, seize, supervise, restore |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
+| `tools/qemu.py` | Boots a kernel with virtio-gpu, compares screens, kills the UI, types at the console |
 
 ## Rules that aren't obvious
 
@@ -27,7 +29,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 2. **`view` and `ui` stay pure**: no clock, no file, no device. New input arrives as an `Event`, time as an argument.
 3. **Nodes hold a message value, not a callback.** Blood can't store a closure that captures.
 4. **Keys are unique in a tree.** The diff matches nodes by key.
-5. **Raw pointers live only in `scanout.blood`**, with bounds asserted before the row is written. Kernel-filled arrays (connector ids, modes) are the next place that will need them: put them behind one small function.
+5. **Raw pointers live only in `scanout.blood`**, with bounds asserted before the row is written. Kernel-filled arrays (connector ids, modes) go through `Scratch` there.
 6. **New kernel struct**: add it to `tools/abi.c`, run that, then add the size to the "abi sizes" test.
 7. No C sources and no `ui` dependency. If one looks necessary, stop and ask.
 8. A capability is "verified" only when it ran. Say headless, QEMU or hardware, and which.

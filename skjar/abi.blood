@@ -14,10 +14,18 @@ pub const DRM_DESTROY_DUMB: u64 = 0xc004_64b4
 pub const DRM_ADDFB: u64 = 0xc01c_64ae
 pub const DRM_RMFB: u64 = 0xc004_64af
 pub const DRM_PAGE_FLIP: u64 = 0xc018_64b0
+pub const DRM_FLIP_EVENT: u32 = 1
+pub const DRM_EVENT_FLIP_COMPLETE: u32 = 2
+pub const DRM_MODE_PREFERRED: u32 = 8
 pub const KDSETMODE: u64 = 0x4b3a
 pub const KDGETMODE: u64 = 0x4b3b
 pub const KDGKBMODE: u64 = 0x4b44
 pub const KDSKBMODE: u64 = 0x4b45
+pub const KD_GRAPHICS: u64 = 1
+pub const K_OFF: u64 = 4
+pub const POLLIN: i16 = 1
+/// The same number on x86-64 and arm64.
+pub const SYS_PIDFD_OPEN: i64 = 434
 pub const TCGETS: u64 = 0x5401
 pub const TCSETS: u64 = 0x5402
 
@@ -28,7 +36,7 @@ pub struct CardRes {
     pub min_w: u32 = 0, pub max_w: u32 = 0, pub min_h: u32 = 0, pub max_h: u32 = 0
 }
 
-@repr(C) @derive(Eq, Show)
+@repr(C) @derive(Copy, Eq, Show)
 pub struct ModeInfo {
     pub clock: u32 = 0
     pub hdisplay: u16 = 0, pub hsync_start: u16 = 0, pub hsync_end: u16 = 0, pub htotal: u16 = 0, pub hskew: u16 = 0
@@ -46,6 +54,9 @@ pub struct Connector {
     pub connection: u32 = 0
     pub mm_w: u32 = 0, pub mm_h: u32 = 0, pub subpixel: u32 = 0, pub pad: u32 = 0
 }
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct GetEncoder { pub id: u32 = 0, pub kind: u32 = 0, pub crtc: u32 = 0, pub crtcs: u32 = 0, pub clones: u32 = 0 }
 
 @repr(C) @derive(Eq, Show)
 pub struct Crtc {
@@ -70,6 +81,16 @@ pub struct FbCmd {
     pub bpp: u32 = 0, pub depth: u32 = 0, pub handle: u32 = 0
 }
 
+@repr(C) @derive(Copy, Eq, Show)
+pub struct PageFlip { pub crtc: u32 = 0, pub fb: u32 = 0, pub flags: u32 = 0, pub pad: u32 = 0, pub user: u64 = 0 }
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct PollFd { pub fd: i32 = -1, pub events: i16 = POLLIN, pub seen: i16 = 0 }
+
+/// Two at once is all the supervisor needs. `fd: -1` is skipped by the kernel.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct PollPair { pub a: PollFd = PollFd {}, pub b: PollFd = PollFd {} }
+
 /// One evdev record. `sec`/`usec` are 64-bit on every 64-bit kernel.
 @repr(C) @derive(Copy, Eq, Show)
 pub struct InputEvent { pub sec: i64 = 0, pub usec: i64 = 0, pub kind: u16 = 0, pub code: u16 = 0, pub value: i32 = 0 }
@@ -90,6 +111,11 @@ pub shareable extern service Kernel {
     fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate"
     fn card_res(fd: i32, req: u64, ...mut a: CardRes) -> i32 fails { std.os.Errno } = "ioctl"
     fn connector(fd: i32, req: u64, ...mut a: Connector) -> i32 fails { std.os.Errno } = "ioctl"
+    fn encoder(fd: i32, req: u64, ...mut a: GetEncoder) -> i32 fails { std.os.Errno } = "ioctl"
+    fn page_flip(fd: i32, req: u64, ...mut a: PageFlip) -> i32 fails { std.os.Errno } = "ioctl"
+    fn poll(mut fds: PollPair, n: u64, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall"
     fn crtc(fd: i32, req: u64, ...mut a: Crtc) -> i32 fails { std.os.Errno } = "ioctl"
     fn create_dumb(fd: i32, req: u64, ...mut a: CreateDumb) -> i32 fails { std.os.Errno } = "ioctl"
     fn map_dumb(fd: i32, req: u64, ...mut a: MapDumb) -> i32 fails { std.os.Errno } = "ioctl"

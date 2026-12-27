@@ -2,4 +2,5 @@ Package {
     name: "counter"
     entry: "counter.main"
     deps: [Dep { name: "skjar", allow_ffi: true }, Dep { name: "image", source: .Blood }]
+    ffi: Ffi {}
 }

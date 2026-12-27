@@ -8,19 +8,26 @@ Out of scope: bare metal (Blood has no such target; use fbui), TTF shaping, wind
 
 - Surface, `.fbf` text, copy-out, layout, diff and damage, focus, tap. 10 tests pass.
 - Partial repaint is tested pixel for pixel against a full repaint.
-- `crashcheck`: termios restored on a pty after a trap, SIGKILL and a normal exit, with an unsupervised control. The `KD_*` and `K_*` half of `Saved` has **not** run on a real VT.
+- `crashcheck`: termios restored on a pty after a trap, SIGKILL and a normal exit, with an unsupervised control. The `KD_*` and `K_*` half of `Saved` first ran in Phase 1.
 
-## Phase 1: pixels on a real display
+## Phase 1: pixels on a real display. Done in QEMU, not yet on hardware
 
-The riskiest phase, so it comes first. `fbui-platform/src/display/drm.rs` and `src/vt.rs` are the reference.
+Ran in QEMU 8.2 (`virtio-gpu-pci`, no KVM) on Ubuntu's 6.8.0-163 kernel, x86-64, with Blood 0.0.25. `python3 tools/qemu.py` repeats all of it in about 30 seconds:
 
-- Open `/dev/dri/card0`; pick the first connected connector, its preferred mode and a CRTC.
-- Two dumb buffers: create, `ADDFB`, `MAP_DUMB`, `Scanout.map`. `Scanout.map` passes offset 0 today; it needs `MapDumb.offset`.
-- `SETCRTC`, then page flips. With two buffers, copy the damage of the last two frames.
-- `KD_GRAPHICS` and `K_OFF` in the child. The parent restores.
-- The parent must also survive: forward SIGTERM and SIGINT to the child, wait, then restore. If the parent itself gets SIGKILL nothing can help; document it.
+- `outputs` lists connectors, modes and CRTCs, and sets nothing.
+- The counter runs at 1280x800 through two dumb buffers, `SETCRTC` and page flips. After seven partial repaints the screen equals the headless render, pixel for pixel.
+- Started from the shell on tty1, the UI gets `KD_GRAPHICS` and `K_OFF`: typing reaches no shell and changes no pixel.
+- After each of these, typing at the console works and the screen equals the one from before the UI: SIGKILL to the UI, SIGTERM to the parent, SIGTERM with a stuck UI (killed after 2 s), and a normal end.
+- Control: the same UI with no parent, killed by SIGKILL, leaves the console dead.
 
-**Done when** the counter shows in QEMU (`-device virtio-gpu-pci`), and killing the child with SIGKILL leaves a usable text console. Then repeat on one real machine.
+**Still to do: the same on one real machine.** There is no input until Phase 2 and the keyboard is off while the UI runs, so keep SSH open. `counter --screen` ends by itself after about 12 seconds.
+
+Limits:
+
+- SIGKILL to the parent can't be guarded against. The UI runs on to its end and the console stays without keyboard or text.
+- Only SIGINT, SIGTERM, SIGHUP and SIGQUIT are forwarded.
+- One output, at its preferred mode; no hotplug. `present` waits for its flip, so the UI does nothing else meanwhile. Phase 2's loop changes that.
+- virtio-gpu says nothing about tearing or real vertical sync.
 
 ## Phase 2: input
 

@@ -1,0 +1,6 @@
+Package {
+    name: "outputs"
+    entry: "outputs.main"
+    deps: [Dep { name: "skjar", allow_ffi: true }]
+    ffi: Ffi {}
+}

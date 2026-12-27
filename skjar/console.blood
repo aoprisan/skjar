@@ -33,15 +33,91 @@ pub fn Saved.restore(s: Saved, fd: i32) -> bool needs { Kernel } {
     ok
 }
 
-@derive(Copy, Eq, Show) pub struct Ended { pub exit: std.sys.Exit, pub restored: bool }
+/// Stops the kernel drawing text over the UI and typing into the shell under it. Only for the child
+/// of `supervise`: with the keyboard off, nothing but the parent can give the console back.
+pub fn seize(fd: i32) needs { Kernel } fails { std.os.Errno } {
+    let _ = Kernel.value(fd, KDSETMODE, KD_GRAPHICS)?
+    let _ = Kernel.value(fd, KDSKBMODE, K_OFF)?
+}
 
-/// Runs `cmd` with the console on `fd` guarded.
-pub fn supervise(fd: i32, cmd: std.sys.Command) -> Ended needs { Kernel, std.sys.Process } fails { std.sys.IoError } {
+/// `told` is the signal that asked the parent to stop, if one did.
+@derive(Copy, Eq, Show)
+pub struct Ended { pub exit: std.sys.Exit, pub restored: bool, pub told: Option<std.sys.Signal> }
+
+/// How long a child may take to end once it was told to.
+pub const GRACE_MS: i32 = 2000
+
+/// Runs `cmd` with the console on `fd` guarded. A signal that would end the parent goes to the child
+/// instead; the console is restored once the child is gone, by SIGKILL if it won't go.
+/// SIGKILL to the parent itself can't be guarded against: the console stays as the child left it.
+pub fn supervise(fd: i32, cmd: std.sys.Command) -> Ended
+    needs { Kernel, std.sys.Process, std.sys.Signals }
+    fails { std.sys.IoError }
+{
+    // Watch first: from here on a signal can't end the parent between saving and restoring.
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
     let saved = Saved.take(fd)
-    let ran = try std.sys.Process.run_status(cmd)
+    let ran = try run_watched(cmd, watch)
     let restored = saved.restore(fd)
+    // The console is back by now; a watcher that fails to close must not hide how the child ended.
+    let _ = (try watch.close()).is_ok()
     match move ran {
-        .Ok(out) => Ended { exit: out.status, restored }
+        .Ok(end) => Ended { exit: end.0, restored, told: end.1 }
         .Err(e) => fail e
     }
+}
+
+priv fn run_watched(cmd: std.sys.Command, watch: std.sys.SignalWatcher) -> (std.sys.Exit, Option<std.sys.Signal>)
+    needs { Kernel, std.sys.Process, std.sys.Signals }
+    fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false
+    })?
+    // Readable once the child is gone. Without one (before Linux 5.3) look every 100 ms.
+    let gone: i32 = match (try Kernel.pidfd_open(SYS_PIDFD_OPEN, child.pid().to_i64(), 0)) {
+        .Ok(n) => n.to_i32()
+        .Err(_) => -1
+    }
+    let ran = try watch_child(mut child, gone, watch)
+    if gone >= 0 { let _ = Kernel.close(gone) catch { std.os.Errno { .. } => 0 } }
+    match move ran {
+        .Ok(end) => {
+            let _ = child.wait()?
+            end
+        }
+        // Never leave a child drawing over a console that is about to be restored.
+        .Err(e) => { child.abort(); fail e }
+    }
+}
+
+priv fn watch_child(mut child: std.sys.IoChild, gone: i32, watch: std.sys.SignalWatcher) -> (std.sys.Exit, Option<std.sys.Signal>)
+    needs { Kernel, std.sys.Process, std.sys.Signals }
+    fails { std.sys.IoError }
+{
+    let pid = child.pid().to_u64()
+    let wake: i32 = if std.sys.Signals.poll_fd(watch) is .Some(f) { f.raw_fd() } else { -1 }
+    let told: Option<std.sys.Signal> = .None
+    let patience = GRACE_MS
+    loop {
+        if child.try_wait()? is .Some(exit) { return (exit, told) }
+        let step: i32 = if gone < 0 || wake < 0 { 100 } else if told.is_some() { patience } else { -1 }
+        let p = PollPair { a: PollFd { fd: gone }, b: PollFd { fd: wake } }
+        let ready = (try Kernel.poll(mut p, 2, step)).unwrap_or(1)
+        if std.sys.Signals.try_recv(watch)? is .Some(sig) {
+            told = .Some(sig)
+            tell(pid, sig.number())
+        } else if ready == 0 && told.is_some() {
+            patience -= step
+            if patience <= 0 {
+                tell(pid, 9)
+                patience = GRACE_MS
+            }
+        }
+    }
+}
+
+/// Fails only if the child has just ended by itself, which the next `try_wait` sees.
+priv fn tell(pid: u64, sig: i32) needs { std.sys.Process } {
+    let _ = (try std.sys.Process.kill(pid, sig)).is_ok()
 }

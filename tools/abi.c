@@ -1,8 +1,10 @@
 /* Prints the kernel ABI facts src/abi.blood relies on.
  * cc tools/abi.c -o /tmp/abi && /tmp/abi */
+#include <poll.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <termios.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
@@ -23,6 +25,8 @@ int main(void) {
   N(EVIOCGRAB); N(EVIOCGNAME(256)); N(EVIOCGABS(ABS_X)); N(EVIOCGABS(ABS_MT_POSITION_X));
   N(KDGETMODE); N(KDSETMODE); N(KDGKBMODE); N(KDSKBMODE);
   N(VT_GETSTATE); N(VT_ACTIVATE); N(VT_WAITACTIVE); N(VT_SETMODE); N(VT_RELDISP);
+  N(KD_GRAPHICS); N(K_OFF); N(POLLIN); N(SYS_pidfd_open);
+  N(DRM_MODE_PAGE_FLIP_EVENT); N(DRM_EVENT_FLIP_COMPLETE); N(DRM_MODE_TYPE_PREFERRED);
   N(TCGETS); N(TCSETS);
   S(drm_mode_card_res); O(drm_mode_card_res, connector_id_ptr); O(drm_mode_card_res, count_fbs); O(drm_mode_card_res, max_height);
   S(drm_mode_modeinfo); O(drm_mode_modeinfo, vrefresh); O(drm_mode_modeinfo, name);
@@ -31,6 +35,6 @@ int main(void) {
   S(drm_mode_create_dumb); O(drm_mode_create_dumb, size); S(drm_mode_map_dumb); S(drm_mode_destroy_dumb);
   S(drm_mode_fb_cmd); S(drm_mode_fb_dirty_cmd); S(drm_event_vblank);
   S(fb_var_screeninfo); S(fb_fix_screeninfo); O(fb_fix_screeninfo, line_length);
-  S(input_event); O(input_event, type); S(input_absinfo); S(vt_mode); S(vt_stat);
+  S(input_event); O(input_event, type); S(input_absinfo); S(vt_mode); S(vt_stat); S(pollfd);
   return 0;
 }

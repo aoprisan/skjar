@@ -33,6 +33,10 @@ test "abi sizes match tools/abi.c" {
     assert std.mem.size_of<CreateDumb>() == 32
     assert std.mem.size_of<MapDumb>() == 16
     assert std.mem.size_of<FbCmd>() == 28
+    assert std.mem.size_of<GetEncoder>() == 20
+    assert std.mem.size_of<PageFlip>() == 24
+    assert std.mem.size_of<PollFd>() == 8
+    assert std.mem.size_of<PollPair>() == 16
     assert std.mem.size_of<InputEvent>() == 24
     assert std.mem.size_of<Termios>() == 36
 }
@@ -131,11 +135,95 @@ test "scan-out reaches a second mapping, honouring stride" {
         let _ = Kernel.ftruncate(fd, 4096)?
         let s = Surface.new(8, 8)
         s.fill_rect(IRect { x: 2, y: 2, w: 2, h: 2 }, 0xff8800)
-        let a = Scanout.map(fd, 64, 8)?
+        let a = Scanout.map(fd, 0, 64, 8)?
         a.present(s, s.bounds(), false)
         let p = std.ffi.MutPtr.from_raw<u32>(Kernel.mmap(0, 4096, 1, 1, fd, 0))
         let seen = p.read_at(2 * 16 + 2)
         a.close()?
         assert seen == 0xff8800
+    }
+}
+
+priv fn output(id: u32, connected: bool, encoder: u32, modes: Vec<ModeInfo>) -> Output {
+    Output { id, kind: 11, kind_id: 1, connected, encoder, encoders: [21, 22], modes: modes.clone() }
+}
+
+test "choose skips unplugged and mode-less outputs, takes the preferred mode, keeps a live CRTC" {
+    let small = ModeInfo { hdisplay: 640, vdisplay: 480 }
+    let best = ModeInfo { hdisplay: 1920, vdisplay: 1080, kind: DRM_MODE_PREFERRED }
+    let c = Card {
+        crtcs: [31, 32]
+        encoders: [GetEncoder { id: 21, crtcs: 2 }, GetEncoder { id: 22, crtcs: 3, crtc: 31 }]
+        outputs: [output(1, false, 0, [best]), output(2, true, 0, []), output(3, true, 0, [small, best])]
+    }
+    assert c.choose() == .Some(Choice { output: 3, crtc: 32, mode: best })
+    c.outputs[2].encoder = 22
+    assert c.choose() == .Some(Choice { output: 3, crtc: 31, mode: best })
+    c.outputs[2].modes = [small]
+    assert c.choose() == .Some(Choice { output: 3, crtc: 31, mode: small })
+    c.outputs[2].connected = false
+    assert c.choose() == .None
+}
+
+/// Reads the file back through its own mapping.
+priv fn holds(fd: i32, at: u64, s: Surface) -> bool needs { Kernel, std.Unsafe } {
+    let bytes = s.w * s.h * 4
+    let addr = Kernel.mmap(0, bytes, 1, 1, fd, at)
+    let seen = std.ffi.MutPtr.from_raw<u32>(addr)
+    let same = true
+    for p in 0..s.w * s.h { if seen.read_at(p) != s.px[p] { same = false } }
+    let _ = try Kernel.munmap(addr, bytes)
+    same
+}
+
+test "two buffers fed only damage always show the whole frame" {
+    provide { std.sys.SystemFs, Kernel, std.Unsafe } {
+        let u = Ui.new<Msg>(320, 200, inter()?)
+        let fd = Kernel.memfd_create(c"t", 0)?
+        let page: u64 = 320 * 200 * 4 + 2048
+        assert page % 4096 == 0
+        let _ = Kernel.ftruncate(fd, (2 * page).to_i64())?
+        // The second one also proves `offset` is honoured.
+        let even = Scanout.map(fd, 0, 1280, 200)?
+        let odd = Scanout.map(fd, page, 1280, 200) catch { std.os.Errno { .. } => { let _ = try even.close(); assert false; return } }
+        let behind = Behind.new(u.surface.bounds())
+        let odd_next = true
+        let good = true
+        for i in 0..8 {
+            let _ = u.event(.Tab)
+            let d = frame(mut u, State { n: i.to_i64() * 37, on: i % 3 == 0 })
+            let area = behind.next(d)
+            if odd_next { odd.present(u.surface, area, false) } else { even.present(u.surface, area, false) }
+            if !holds(fd, if odd_next { page } else { 0 }, u.surface) { good = false }
+            odd_next = !odd_next
+        }
+        let _ = try even.close()
+        let _ = try odd.close()
+        assert good
+    }
+}
+
+test "flip events: counts whole ones, skips others, survives junk" {
+    let vblank: [u8; 32] = [0; 32]
+    vblank[0] = 1
+    vblank[4] = 32
+    let flip = vblank
+    flip[0] = 2
+    let raw: Vec<u8> = vblank.to_vec()
+    raw.append_copy(flip.to_vec())
+    assert flips_in(raw) == 1
+    assert flips_in(raw.slice(0, 60)) == 0
+    assert flips_in([]) == 0
+    assert flips_in([2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) == 0
+    assert flips_in([255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8]) == 0
+}
+
+test "an unplugged card path fails with a message" {
+    provide { std.os.Libc, Kernel, std.Unsafe } {
+        let e = match move (try Display.open("/nonexistent")) {
+            .Ok(d) => { d.close(); assert false; return }
+            .Err(e) => e
+        }
+        assert e == DrmError { what: .Open, code: 2 }
     }
 }

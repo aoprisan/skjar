@@ -2,12 +2,45 @@
 /// tests use a memfd because CI has no display.
 namespace skjar
 
+/// A page-aligned block the kernel fills with arrays (object ids, modes). It lives outside Blood's
+/// heap, so its address can't move or be freed while an ioctl holds it.
+pub linear struct Scratch { priv addr: u64, priv bytes: u64 }
+
+pub fn Scratch.new(bytes: u64) -> Scratch needs { Kernel } fails { std.os.Errno } {
+    let addr = Kernel.mmap(0, bytes, 3, 0x22, -1, 0) // private, anonymous: starts zeroed
+    if addr == std.u64.MAX { fail std.os.Errno { code: 12 } }
+    Scratch { addr, bytes }
+}
+
+pub fn Scratch.close(move s: Scratch) needs { Kernel } {
+    let Scratch { addr, bytes } = move s
+    let _ = Kernel.munmap(addr, bytes) catch { std.os.Errno { .. } => 0 }
+}
+
+/// The address `at` bytes in, for a kernel struct's pointer field.
+pub fn Scratch.at(s: Scratch, at: u64) -> u64 { s.addr + at }
+
+pub fn Scratch.put(s: Scratch, at: u64, v: u32) needs { std.Unsafe } {
+    assert at <= s.bytes && s.bytes - at >= 4
+    std.ffi.MutPtr.from_raw<u32>(s.addr + at).write(v)
+}
+
+/// Copies out `n` values the kernel wrote `at` bytes in.
+pub fn Scratch.take<T: std.Copy>(s: Scratch, at: u64, n: u64) -> Vec<T> needs { std.Unsafe } {
+    let size = std.mem.size_of<T>()
+    assert at <= s.bytes && n <= (s.bytes - at) / size
+    let src = std.ffi.Ptr.from_raw<T>(s.addr + at)
+    let out: Vec<T> = Vec.with_capacity<T>(n)
+    for i in 0..n { out.push(src.read_at(i)) }
+    out
+}
+
 /// Linear: forgetting to unmap is a compile error.
 pub linear struct Scanout { priv addr: u64, priv bytes: u64, pub stride: u64 }
 
-pub fn Scanout.map(fd: i32, stride: u64, rows: u64) -> Scanout needs { Kernel } fails { std.os.Errno } {
+pub fn Scanout.map(fd: i32, offset: u64, stride: u64, rows: u64) -> Scanout needs { Kernel } fails { std.os.Errno } {
     let bytes = stride * rows
-    let addr = Kernel.mmap(0, bytes, 3, 1, fd, 0)
+    let addr = Kernel.mmap(0, bytes, 3, 1, fd, offset)
     if addr == std.u64.MAX { fail std.os.Errno { code: 12 } }
     Scanout { addr, bytes, stride }
 }

@@ -2,5 +2,5 @@
 Package {
     name: "skjar"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["mmap", "munmap", "memfd_create", "ftruncate", "ioctl"] }
+    ffi: Ffi { symbols: ["mmap", "munmap", "memfd_create", "ftruncate", "ioctl", "poll", "close", "syscall"] }
 }

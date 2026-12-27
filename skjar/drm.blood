@@ -1,0 +1,278 @@
+/// Pixels on a real display, through DRM/KMS dumb buffers. `Card.scan` only asks questions;
+/// `Display` changes the mode and flips between two buffers.
+namespace skjar
+
+/// What was being tried, and the kernel's error number.
+@derive(Copy, Eq, Show)
+pub struct DrmError { pub what: Step, pub code: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum Step { Open, List, NoDisplay, Buffer, SetMode, Flip, FlipLate }
+
+pub fn DrmError.message(e: DrmError) -> str {
+    let why = match e.what {
+        .Open => "can't open the card"
+        .List => "can't list the card's outputs"
+        .NoDisplay => return "no connected display with a mode and a free CRTC"
+        .Buffer => "can't create a scan-out buffer"
+        .SetMode => "can't set the display mode"
+        .Flip => "can't flip to the next frame"
+        .FlipLate => return "the display never finished a flip"
+    }
+    if e.code == 13 || e.code == 1 { return "$why: not allowed, or another program owns the display (errno ${e.code})" }
+    "$why (errno ${e.code})"
+}
+
+@derive(Eq, Show)
+pub struct Output {
+    pub id: u32, pub kind: u32, pub kind_id: u32, pub connected: bool
+    pub encoder: u32, pub encoders: Vec<u32>, pub modes: Vec<ModeInfo>
+}
+
+@derive(Eq, Show)
+pub struct Card { pub crtcs: Vec<u32>, pub encoders: Vec<GetEncoder>, pub outputs: Vec<Output> }
+
+@derive(Copy, Eq, Show)
+pub struct Choice { pub output: u32, pub crtc: u32, pub mode: ModeInfo }
+
+/// The name the kernel uses in `/sys/class/drm`, such as `HDMI-A-1`.
+pub fn Output.name(o: Output) -> str {
+    let kind = match o.kind {
+        1 => "VGA", 2 => "DVI-I", 3 => "DVI-D", 4 => "DVI-A", 5 => "Composite", 6 => "SVIDEO"
+        7 => "LVDS", 8 => "Component", 9 => "DIN", 10 => "DP", 11 => "HDMI-A", 12 => "HDMI-B"
+        13 => "TV", 14 => "eDP", 15 => "Virtual", 16 => "DSI", 17 => "DPI", 18 => "Writeback"
+        19 => "SPI", 20 => "USB", _ => "Unknown"
+    }
+    "$kind-${o.kind_id}"
+}
+
+/// The first connected output that has a mode and a CRTC able to drive it. Keeps the CRTC already
+/// driving it when there is one, so taking over the console's display changes as little as possible.
+pub fn Card.choose(c: Card) -> Option<Choice> {
+    for o in c.outputs {
+        if !o.connected || o.modes.is_empty() { continue }
+        let mode = o.modes[0]
+        for m in o.modes { if m.kind & DRM_MODE_PREFERRED != 0 { mode = m; break } }
+        for e in c.encoders {
+            if e.id == o.encoder && e.crtc != 0 { return .Some(Choice { output: o.id, crtc: e.crtc, mode }) }
+        }
+        for e in c.encoders {
+            if !o.encoders.contains(e.id) { continue }
+            // Bit i stands for the i-th CRTC in the card's list; the mask has 32.
+            for i in 0..std.num.min(c.crtcs.len(), 32) {
+                if (e.crtcs >> i.to_u32()) & 1 == 1 { return .Some(Choice { output: o.id, crtc: c.crtcs[i], mode }) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn open_card(path: str) -> std.os.Fd needs { std.os.Libc } fails { DrmError } {
+    let raw = std.os.Libc.open(path, 0x80002, 0) catch { std.os.Errno { code } => fail DrmError { what: .Open, code } }
+    std.os.from_raw(raw)
+}
+
+/// Asks for connectors, encoders, modes and CRTCs. Sets nothing.
+pub fn Card.scan(fd: i32) -> Card needs { Kernel, std.Unsafe } fails { DrmError } {
+    let s = Scratch.new(SCRATCH) catch { std.os.Errno { code } => fail DrmError { what: .List, code } }
+    let got = try scan_with(fd, s)
+    s.close()
+    match move got {
+        .Ok(card) => card
+        .Err(std.os.Errno { code }) => fail DrmError { what: .List, code }
+    }
+}
+
+/// Room for `IDS` ids at each of three offsets, then `MODES` modes.
+priv const IDS: u32 = 256
+priv const MODES: u32 = 512
+priv const MODES_AT: u64 = 4096
+priv const SCRATCH: u64 = 40960
+
+/// The kernel fills an array only if it has room for all of it, and always answers the real count.
+priv fn fits(n: u32, room: u32) fails { std.os.Errno } { if n > room { fail std.os.Errno { code: 7 } } }
+
+priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+    let r = CardRes {
+        crtc_ptr: s.at(0), connector_ptr: s.at(1024), encoder_ptr: s.at(2048)
+        crtcs: IDS, connectors: IDS, encoders: IDS
+    }
+    let _ = Kernel.card_res(fd, DRM_GETRESOURCES, mut r)?
+    fits(r.crtcs, IDS)?
+    fits(r.connectors, IDS)?
+    fits(r.encoders, IDS)?
+    let crtcs = s.take<u32>(0, r.crtcs.to_u64())
+    let connectors = s.take<u32>(1024, r.connectors.to_u64())
+    let encoders: Vec<GetEncoder> = []
+    for id in s.take<u32>(2048, r.encoders.to_u64()) {
+        let e = GetEncoder { id }
+        let _ = Kernel.encoder(fd, DRM_GETENCODER, mut e)?
+        encoders.push(e)
+    }
+    let outputs: Vec<Output> = []
+    for id in connectors {
+        // Asking with no room for modes makes the kernel probe the cable again.
+        let probe = Connector { id }
+        let _ = Kernel.connector(fd, DRM_GETCONNECTOR, mut probe)?
+        let c = Connector { id, encoders_ptr: s.at(0), encoders: IDS, modes_ptr: s.at(MODES_AT), modes: MODES }
+        let _ = Kernel.connector(fd, DRM_GETCONNECTOR, mut c)?
+        fits(c.encoders, IDS)?
+        fits(c.modes, MODES)?
+        outputs.push(Output {
+            id, kind: c.kind, kind_id: c.kind_id, connected: c.connection == 1, encoder: c.encoder
+            encoders: s.take<u32>(0, c.encoders.to_u64())
+            modes: s.take<ModeInfo>(MODES_AT, c.modes.to_u64())
+        })
+    }
+    Card { crtcs: move crtcs, encoders: move encoders, outputs: move outputs }
+}
+
+/// What the back buffer is missing. With two buffers it last saw the frame before the one on
+/// screen, so it needs that frame's damage as well as the new one's.
+@derive(Copy, Eq, Show)
+pub struct Behind { priv last: IRect }
+
+/// Both buffers start with nothing in them.
+pub fn Behind.new(area: IRect) -> Behind { Behind { last: area } }
+
+pub fn Behind.next(mut b: Behind, damage: IRect) -> IRect { std.mem.replace(mut b.last, damage).cover(damage) }
+
+priv linear struct Buffer { fb: u32, handle: u32, map: Scanout }
+
+priv fn Buffer.new(fd: i32, w: u32, h: u32) -> Buffer needs { Kernel } fails { std.os.Errno } {
+    let d = CreateDumb { width: w, height: h, bpp: 32 }
+    let _ = Kernel.create_dumb(fd, DRM_CREATE_DUMB, mut d)?
+    let f = FbCmd { width: w, height: h, pitch: d.pitch, bpp: 32, depth: 24, handle: d.handle }
+    let _ = Kernel.fb_cmd(fd, DRM_ADDFB, mut f)?
+    let m = MapDumb { handle: d.handle }
+    let _ = Kernel.map_dumb(fd, DRM_MAP_DUMB, mut m)?
+    // On failure the kernel frees all of this when the card closes, which `Display.open` does.
+    Buffer { fb: f.id, handle: d.handle, map: Scanout.map(fd, m.offset, d.pitch.to_u64(), h.to_u64())? }
+}
+
+/// Best effort: whatever fails here, the kernel frees when the card closes.
+priv fn Buffer.close(move b: Buffer, fd: i32) needs { Kernel } {
+    let Buffer { fb, handle, map } = move b
+    let _ = (try map.close()).is_ok()
+    let id = Word { v: fb.to_i32() }
+    let _ = Kernel.word(fd, DRM_RMFB, mut id) catch { std.os.Errno { .. } => 0 }
+    let h = Word { v: handle.to_i32() }
+    let _ = Kernel.word(fd, DRM_DESTROY_DUMB, mut h) catch { std.os.Errno { .. } => 0 }
+}
+
+/// An output showing our buffers. Closing it, or dying, gives the display back to the console.
+pub linear struct Display {
+    priv card: std.os.Fd, priv even: Buffer, priv odd: Buffer
+    /// The back buffer is `odd`.
+    priv odd_next: bool
+    priv behind: Behind
+    pub at: Choice
+}
+
+pub fn Display.width(d: Display) -> u64 { d.at.mode.hdisplay.to_u64() }
+pub fn Display.height(d: Display) -> u64 { d.at.mode.vdisplay.to_u64() }
+
+/// Takes the first usable output of `card` at its preferred mode, black until the first `present`.
+pub fn Display.open(path: str) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { DrmError } {
+    let card = open_card(path)?
+    let fd = card.borrow().raw_fd()
+    match move (try start(fd)) {
+        .Ok(up) => {
+            let Started { even, odd, at } = move up
+            let area = IRect { x: 0, y: 0, w: at.mode.hdisplay.to_i64(), h: at.mode.vdisplay.to_i64() }
+            Display { card: move card, even: move even, odd: move odd, odd_next: true, behind: Behind.new(area), at }
+        }
+        .Err(e) => {
+            let _ = (try std.os.close(move card)).is_ok()
+            fail e
+        }
+    }
+}
+
+priv linear struct Started { even: Buffer, odd: Buffer, at: Choice }
+
+priv fn start(fd: i32) -> Started needs { Kernel, std.Unsafe } fails { DrmError } {
+    let at = Card.scan(fd)?.choose() ?? { fail DrmError { what: .NoDisplay, code: 0 } }
+    let w = at.mode.hdisplay.to_u32()
+    let h = at.mode.vdisplay.to_u32()
+    let even = Buffer.new(fd, w, h) catch { std.os.Errno { code } => fail DrmError { what: .Buffer, code } }
+    let odd = Buffer.new(fd, w, h) catch {
+        std.os.Errno { code } => {
+            even.close(fd)
+            fail DrmError { what: .Buffer, code }
+        }
+    }
+    set_mode(fd, at, even.fb) catch {
+        std.os.Errno { code } => {
+            even.close(fd)
+            odd.close(fd)
+            fail DrmError { what: .SetMode, code }
+        }
+    }
+    Started { even: move even, odd: move odd, at }
+}
+
+priv fn set_mode(fd: i32, at: Choice, fb: u32) needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+    let s = Scratch.new(4096)?
+    s.put(0, at.output)
+    let c = Crtc { connectors_ptr: s.at(0), connectors: 1, id: at.crtc, fb, mode_valid: 1, mode: at.mode }
+    let done = try Kernel.crtc(fd, DRM_SETCRTC, mut c)
+    s.close()
+    let _ = (move done)?
+}
+
+/// Copies what changed into the back buffer, flips, and waits until it is on screen. An empty
+/// `damage` does nothing.
+pub fn Display.present(mut d: Display, src: Surface, damage: IRect) needs { Kernel, std.os.Libc, std.Unsafe } fails { DrmError } {
+    if damage.is_empty() { return }
+    let area = d.behind.next(damage)
+    let fd = d.card.borrow().raw_fd()
+    if d.odd_next { d.odd.map.present(src, area, false) } else { d.even.map.present(src, area, false) }
+    let f = PageFlip { crtc: d.at.crtc, fb: if d.odd_next { d.odd.fb } else { d.even.fb }, flags: DRM_FLIP_EVENT }
+    let _ = Kernel.page_flip(fd, DRM_PAGE_FLIP, mut f) catch { std.os.Errno { code } => fail DrmError { what: .Flip, code } }
+    wait_flip(fd)?
+    d.odd_next = !d.odd_next
+}
+
+/// Sleeps until the kernel says the flip is on screen. Two seconds is far past the slowest panel.
+priv fn wait_flip(fd: i32) needs { Kernel, std.os.Libc } fails { DrmError } {
+    let raw: [u8; 1024] = [0; 1024]
+    loop {
+        let p = PollPair { a: PollFd { fd } }
+        let ready = Kernel.poll(mut p, 1, 2000) catch {
+            std.os.Errno { code } => { if code == 4 { continue }; fail DrmError { what: .Flip, code } }
+        }
+        if ready == 0 { fail DrmError { what: .FlipLate, code: 0 } }
+        let n = std.os.Libc.read(fd, mut raw) catch {
+            std.os.Errno { code } => { if code == 4 || code == 11 { continue }; fail DrmError { what: .Flip, code } }
+        }
+        if flips_in(raw[0..n.to_u64()]) > 0 { return }
+    }
+}
+
+/// How many finished flips a read from the card holds. Each event starts with its type and its
+/// length in bytes; other types are skipped, and a length that makes no sense ends the walk.
+pub fn flips_in(raw: [u8]) -> u64 {
+    let at: u64 = 0
+    let found: u64 = 0
+    while raw.len() - at >= 8 {
+        let kind = le32(raw, at)
+        let len = le32(raw, at + 4).to_u64()
+        if len < 8 || len > raw.len() - at { break }
+        if kind == DRM_EVENT_FLIP_COMPLETE { found += 1 }
+        at += len
+    }
+    found
+}
+
+priv fn le32(b: [u8], i: u64) -> u32 {
+    b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
+}
+
+pub fn Display.close(move d: Display) needs { Kernel, std.os.Libc } {
+    let Display { card, even, odd, .. } = move d
+    let fd = card.borrow().raw_fd()
+    even.close(fd)
+    odd.close(fd)
+    let _ = (try std.os.close(move card)).is_ok()
+}
