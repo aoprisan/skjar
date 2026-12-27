@@ -1,0 +1,7 @@
+/// The smallest program with skjar: copy it to start your own.
+Package {
+    name: "hello"
+    entry: "hello.main"
+    deps: [Dep { name: "skjar", allow_ffi: true }]
+    ffi: Ffi {}
+}

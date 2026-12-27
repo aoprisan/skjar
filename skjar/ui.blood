@@ -65,6 +65,7 @@ namespace skjar
     pub mark: u32 = 0x5a4a20, pub found: u32 = 0xa86a00
 }
 
+/// What is on the page now, and what the user is doing with it. `Msg` is the program's own type for that.
 pub struct Ui<Msg> {
     pub surface: Surface, pub theme: Theme
     priv fonts: Fonts, priv face: Face
@@ -153,6 +154,7 @@ priv struct Edited { key: str, was: (u64, u64), now: u64, joins: bool }
     free: bool = false
 }
 
+/// An empty page of this size. The first `show` fills it.
 pub fn Ui.new<Msg>(w: u64, h: u64, move fonts: Fonts) -> Ui<Msg> {
     let face = Face.new(fonts, 100)
     let surface = Surface.new(w, h)
@@ -200,6 +202,7 @@ priv fn Ui.rescale<Msg>(mut u: Ui<Msg>) {
 /// Makes the next `show` draw everything, as after changing the theme.
 pub fn Ui.repaint<Msg>(mut u: Ui<Msg>) { u.stale = Damage.of(u.surface.bounds()) }
 
+/// Where the node with this key is, scrolled as it is now.
 pub fn Ui.rect_of<Msg>(u: Ui<Msg>, key: str) -> Option<IRect> {
     if find_node(u, .Some(key.clone())) is .Some(i) { .Some(u.shown.nodes[i].rect) } else { .None }
 }

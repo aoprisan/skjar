@@ -10,6 +10,7 @@ pub fn Turn.of_degrees(n: u64) -> Option<Turn> {
     match n { 0 => .Some(.None), 90 => .Some(.Right), 180 => .Some(.Over), 270 => .Some(.Left), _ => .None }
 }
 
+/// The turn that takes this one back.
 pub fn Turn.undo(t: Turn) -> Turn { match t { .Right => .Left, .Left => .Right, _ => t } }
 
 /// The size of a `w` x `h` picture once turned.

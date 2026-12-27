@@ -1,6 +1,7 @@
 /// The backlight of a built-in panel, through `/sys/class/backlight`. Monitors on a cable have none.
 namespace skjar
 
+/// A backlight.
 pub struct Light { priv folder: str }
 
 /// The one to use, if any. Where several drivers offer to set the same lamp, the kernel's

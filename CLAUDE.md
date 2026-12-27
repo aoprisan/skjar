@@ -5,7 +5,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 ## Blood
 
 - Pinned to **0.0.25**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.25/share/skill/std.sig`.
-- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all six apps too, one after the other (builds at the same time refuse each other): `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen`, `fbdev`, `turn` or `host`, also run `python3 tools/qemu.py` (about two minutes; name lanes to run only those).
+- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all seven apps too, one after the other (builds at the same time refuse each other): `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen`, `fbdev`, `turn` or `host`, also run `python3 tools/qemu.py` (about two minutes; name lanes to run only those).
 - Don't raise the toolchain pin unless asked.
 
 ## Map
@@ -23,6 +23,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/cursor.blood` | Mouse cursor, drawn for the copy-out only |
 | `skjar/surface.blood` | Shadow surface, clip, fills, blending |
 | `skjar/font.blood` | fbui's `.fbf` bitmap fonts; wrapping and shortening text |
+| `skjar/inter.blood` | The fonts, packed into code by `tools/fonts.py`. Don't edit |
 | `skjar/scale.blood` | The scale, a font for each text size at it, and what suits a display. Pure |
 | `skjar/view.blood` | Declared tree and layout: all widths, then all heights |
 | `skjar/damage.blood` | The changed parts: a few boxes that never overlap. Pure |
@@ -34,6 +35,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/rest.blood` | When an unused screen gets dim and goes off, and which input only wakes it. Pure |
 | `skjar/light.blood` | The backlight in `/sys/class/backlight` |
 | `skjar/console.blood` | Save, seize, supervise, restore |
+| `apps/hello/main.blood` | The smallest program, which the README tells others to copy: keep it short, and working as a downloaded package's user |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
 | `apps/hwtest/work.blood` | The processor, memory and disk tests, in slices of about 20 ms |
 | `apps/hwtest/backend.blood` | The test process: queue, socket, and the report file it recovers from |
@@ -44,6 +46,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/notes/draft.blood` | What a draft holds, and when to write it. Pure |
 | `apps/notes/store.blood` | Does the jobs: notes and drafts as files, never over another program's change unasked |
 | `apps/notes/main.blood` | Its loop, and headless runs, which save for real, without drafts: give them a `--folder` |
+| `tools/fonts.py` | Packs `skjar/fonts` into `inter.blood`: run it after changing a font |
 | `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
 | `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter, the widgets and the notes by every input, switches consoles, turns the panel, makes it small and dense, lets it go dark, does without DRM, kills the UI and the hardware test's backend, compares screens |
@@ -54,7 +57,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 2. **`view`, `ui` and `input` stay pure**: no clock, no file, no device. New input arrives as an `Event`, time as an argument.
 3. **Nodes hold a message value, or a plain `fn` from the new value to a message**, never a closure that captures. Blood can't store one.
 4. **Keys are unique in a tree.** The diff matches nodes by key.
-5. **Raw pointers live only in `scanout.blood`**, with bounds asserted before the row is written. Kernel-filled arrays (connector ids, modes) go through `Scratch` there.
+5. **Raw addresses are used only in `scanout.blood`**, with bounds asserted before the row is written. No `std.Unsafe` outside tests: Blood refuses it in a downloaded package, so `Kernel.copy_*` and `read_*`, which are C's `memcpy`, do it. Kernel-filled arrays (connector ids, modes) go through `Scratch` there.
 6. **New kernel struct**: add it to `tools/abi.c`, run that, then add the size to the "abi sizes" test.
 7. No C sources and no `ui` dependency. If one looks necessary, stop and ask.
 8. A capability is "verified" only when it ran. Say headless, QEMU or hardware, and which.
@@ -84,3 +87,4 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 32. An area scrolls to its current mark only when that changes or the area's size does, and never while it has the focus.
 33. **While the panel is off there may be no flip**: `is_ready` is false. Whatever makes `Screen` lose the display calls `glow(.Full)` first, and what a crash leaves dim or off is the parent's to put right.
 34. `Seat.stirred` means that a used device reported something, `Seat.down` counts keys and buttons. Input that arrives in the dark is dropped in `Screen.next`, until nothing is down.
+35. **A program that uses skjar reads no file of skjar.** What it needs goes into the code, like the fonts.

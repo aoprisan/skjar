@@ -7,9 +7,11 @@ namespace skjar
 @derive(Copy, Eq, Show)
 pub struct ScreenError { pub what: Step, pub code: i32 }
 
+/// What was being done when it failed.
 @derive(Copy, Eq, Show)
 pub enum Step { Open, List, NoDisplay, Buffer, SetMode, Flip, FlipLate, Master, Console, NoInput, Loop, Format, Changed, Wake }
 
+/// A sentence for the user, with what may help.
 pub fn ScreenError.message(e: ScreenError) -> str {
     let why = match e.what {
         .Open => "can't open the card"
@@ -31,6 +33,7 @@ pub fn ScreenError.message(e: ScreenError) -> str {
     "$why (errno ${e.code})"
 }
 
+/// A connector: a socket, or a panel that is built in.
 @derive(Eq, Show)
 pub struct Output {
     pub id: u32, pub kind: u32, pub kind_id: u32, pub connected: bool
@@ -39,9 +42,11 @@ pub struct Output {
     pub mm_w: u32 = 0, pub mm_h: u32 = 0
 }
 
+/// What a graphics card can show, and where.
 @derive(Eq, Show)
 pub struct Card { pub crtcs: Vec<u32>, pub encoders: Vec<GetEncoder>, pub outputs: Vec<Output> }
 
+/// The output to use, what drives it, and its mode.
 @derive(Copy, Eq, Show)
 pub struct Choice { pub output: u32, pub crtc: u32, pub mode: ModeInfo, pub mm_w: u32 = 0, pub mm_h: u32 = 0, pub kind: u32 = 0 }
 
@@ -77,13 +82,14 @@ pub fn Card.choose(c: Card) -> Option<Choice> {
     .None
 }
 
+/// Opens a card such as `/dev/dri/card0`.
 pub fn open_card(path: str) -> std.os.Fd needs { std.os.Libc } fails { ScreenError } {
     let raw = std.os.Libc.open(path, 0x80002, 0) catch { std.os.Errno { code } => fail ScreenError { what: .Open, code } }
     std.os.from_raw(raw)
 }
 
 /// Asks for connectors, encoders, modes and CRTCs. Sets nothing.
-pub fn Card.scan(fd: i32) -> Card needs { Kernel, std.Unsafe } fails { ScreenError } {
+pub fn Card.scan(fd: i32) -> Card needs { Kernel } fails { ScreenError } {
     let s = Scratch.new(SCRATCH) catch { std.os.Errno { code } => fail ScreenError { what: .List, code } }
     let got = try scan_with(fd, s)
     s.close()
@@ -102,7 +108,7 @@ priv const SCRATCH: u64 = 40960
 /// The kernel fills an array only if it has room for all of it, and always answers the real count.
 priv fn fits(n: u32, room: u32) fails { std.os.Errno } { if n > room { fail std.os.Errno { code: 7 } } }
 
-priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel } fails { std.os.Errno } {
     let r = CardRes {
         crtc_ptr: s.at(0), connector_ptr: s.at(1024), encoder_ptr: s.at(2048)
         crtcs: IDS, connectors: IDS, encoders: IDS
@@ -111,10 +117,10 @@ priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel, std.Unsafe } fail
     fits(r.crtcs, IDS)?
     fits(r.connectors, IDS)?
     fits(r.encoders, IDS)?
-    let crtcs = s.take<u32>(0, r.crtcs.to_u64())
-    let connectors = s.take<u32>(1024, r.connectors.to_u64())
+    let crtcs = s.take_u32(0, r.crtcs.to_u64())
+    let connectors = s.take_u32(1024, r.connectors.to_u64())
     let encoders: Vec<GetEncoder> = []
-    for id in s.take<u32>(2048, r.encoders.to_u64()) {
+    for id in s.take_u32(2048, r.encoders.to_u64()) {
         let e = GetEncoder { id }
         let _ = Kernel.encoder(fd, DRM_GETENCODER, mut e)?
         encoders.push(e)
@@ -130,8 +136,8 @@ priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel, std.Unsafe } fail
         fits(c.modes, MODES)?
         outputs.push(Output {
             id, kind: c.kind, kind_id: c.kind_id, connected: c.connection == 1, encoder: c.encoder, mm_w: c.mm_w, mm_h: c.mm_h
-            encoders: s.take<u32>(0, c.encoders.to_u64())
-            modes: s.take<ModeInfo>(MODES_AT, c.modes.to_u64())
+            encoders: s.take_u32(0, c.encoders.to_u64())
+            modes: s.take_modes(MODES_AT, c.modes.to_u64())
         })
     }
     Card { crtcs: move crtcs, encoders: move encoders, outputs: move outputs }
@@ -145,6 +151,7 @@ pub struct Behind { priv last: Damage }
 /// Both buffers start with nothing in them.
 pub fn Behind.new(area: IRect) -> Behind { Behind { last: Damage.of(area) } }
 
+/// What to copy into the buffer that is next, when `damage` is new in the picture.
 pub fn Behind.next(mut b: Behind, damage: Damage) -> Damage {
     let all = std.mem.replace(mut b.last, damage.clone())
     all.add_all(damage)
@@ -190,10 +197,12 @@ pub linear struct Display {
     pub at: Choice
 }
 
+/// How the picture is turned for the panel.
 pub fn Display.turn(d: Display) -> Turn { d.turn }
 
 /// The size of the picture to draw, which on a turned panel isn't the panel's.
 pub fn Display.width(d: Display) -> u64 { d.turn.size(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64()).0.to_u64() }
+/// In pixels, as the UI sees it: a turned panel is already upright.
 pub fn Display.height(d: Display) -> u64 { d.turn.size(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64()).1.to_u64() }
 
 /// How large things should be on this display, in percent.
@@ -212,7 +221,7 @@ pub fn is_fbdev(path: str) -> bool {
 
 /// How the panel is mounted, if the kernel knows: from the firmware, a list of known machines, or
 /// `video=eDP-1:panel_orientation=left_side_up` on its command line. The console is turned the same way.
-priv fn mounted(fd: i32, output: u32) -> Turn needs { Kernel, std.Unsafe } {
+priv fn mounted(fd: i32, output: u32) -> Turn needs { Kernel } {
     let s = Scratch.new(SCRATCH) catch { std.os.Errno { .. } => return .None }
     let got = try ask_property(fd, output, b"panel orientation\0", s)
     s.close()
@@ -220,13 +229,13 @@ priv fn mounted(fd: i32, output: u32) -> Turn needs { Kernel, std.Unsafe } {
 }
 
 /// The id and value of an output's property. `name` ends in a zero byte.
-priv fn ask_property(fd: i32, output: u32, name: [u8], s: Scratch) -> Option<(u32, u64)> needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+priv fn ask_property(fd: i32, output: u32, name: [u8], s: Scratch) -> Option<(u32, u64)> needs { Kernel } fails { std.os.Errno } {
     // Room for one mode, since asking for none makes the kernel probe the cable again.
     let c = Connector { id: output, modes_ptr: s.at(MODES_AT), modes: 1, props_ptr: s.at(0), values_ptr: s.at(1024), props: IDS }
     let _ = Kernel.connector(fd, DRM_GETCONNECTOR, mut c)?
     fits(c.props, IDS)?
-    let values = s.take<u64>(1024, c.props.to_u64())
-    let ids = s.take<u32>(0, c.props.to_u64())
+    let values = s.take_u64(1024, c.props.to_u64())
+    let ids = s.take_u32(0, c.props.to_u64())
     for i in 0..ids.len() {
         let p = Property { id: ids[i] }
         let _ = Kernel.property(fd, DRM_GETPROPERTY, mut p)?
@@ -242,7 +251,7 @@ priv fn turn_of(orientation: u64) -> Turn {
 
 /// Like `Display.open`, but takes `/dev/fb0` if `path` is missing or can't show anything. Not if it
 /// is only busy or forbidden: then somebody else is drawing.
-pub fn Display.open_any(path: str, turn: Option<Turn> = .None) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
+pub fn Display.open_any(path: str, turn: Option<Turn> = .None) -> Display needs { Kernel, std.os.Libc } fails { ScreenError } {
     match move (try Display.open(path, turn)) {
         .Ok(d) => move d
         .Err(e) => {
@@ -260,7 +269,7 @@ pub fn Display.open_any(path: str, turn: Option<Turn> = .None) -> Display needs 
 
 /// Takes the first usable output of a card at its preferred mode, black until the first `present`,
 /// or an fbdev as it is. Without a `turn` it asks the kernel, which knows none for an fbdev.
-pub fn Display.open(path: str, turn: Option<Turn> = .None) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
+pub fn Display.open(path: str, turn: Option<Turn> = .None) -> Display needs { Kernel, std.os.Libc } fails { ScreenError } {
     let card = open_card(path)?
     let fd = card.borrow().raw_fd()
     match move (try { if is_fbdev(path) { start_fb(fd)? } else { start(fd)? } }) {
@@ -283,7 +292,7 @@ pub fn Display.open(path: str, turn: Option<Turn> = .None) -> Display needs { Ke
 
 priv linear struct Started { even: Buffer, odd: Buffer, at: Choice, direct: Option<FbShape> }
 
-priv fn start(fd: i32) -> Started needs { Kernel, std.Unsafe } fails { ScreenError } {
+priv fn start(fd: i32) -> Started needs { Kernel } fails { ScreenError } {
     let at = Card.scan(fd)?.choose() ?? { fail ScreenError { what: .NoDisplay, code: 0 } }
     let w = at.mode.hdisplay.to_u32()
     let h = at.mode.vdisplay.to_u32()
@@ -304,7 +313,7 @@ priv fn start(fd: i32) -> Started needs { Kernel, std.Unsafe } fails { ScreenErr
     Started { even: move even, odd: move odd, at, direct: .None }
 }
 
-priv fn set_mode(fd: i32, at: Choice, fb: u32) needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+priv fn set_mode(fd: i32, at: Choice, fb: u32) needs { Kernel } fails { std.os.Errno } {
     let s = Scratch.new(4096)?
     s.put(0, at.output)
     let c = Crtc { connectors_ptr: s.at(0), connectors: 1, id: at.crtc, fb, mode_valid: 1, mode: at.mode }
@@ -316,13 +325,15 @@ priv fn set_mode(fd: i32, at: Choice, fb: u32) needs { Kernel, std.Unsafe } fail
 /// Whether `flip` only asks, and `finish` tells. An fbdev shows everything at once.
 pub fn Display.has_flips(d: Display) -> bool { d.direct.is_none() }
 
+/// Whether a flip is on its way.
 pub fn Display.is_pending(d: Display) -> bool { d.pending }
 
+/// To wait on: it is readable when a flip is done.
 pub fn Display.fd(d: Display) -> i32 { d.card.borrow().raw_fd() }
 
 /// Copies what changed into the back buffer and asks for a flip. It is on screen once `finish`
 /// says so; until then there is no buffer to draw into.
-pub fn Display.flip(mut d: Display, src: Surface, damage: Damage) needs { Kernel, std.Unsafe } fails { ScreenError } {
+pub fn Display.flip(mut d: Display, src: Surface, damage: Damage) needs { Kernel } fails { ScreenError } {
     assert !d.pending
     if d.direct is .Some(shape) {
         for r in damage.boxes_view() { d.even.map.present(src, r, shape.rgb565, d.turn) }
@@ -362,7 +373,7 @@ pub fn Display.settle(mut d: Display) needs { Kernel, std.os.Libc } fails { Scre
 
 /// Switches the panel off, or on again with the picture it had, and says whether it did. While it is
 /// off there may be no `flip`: call `settle` before. The console's text switches it on again, too.
-pub fn Display.power(d: Display, on: bool) -> bool needs { Kernel, std.Unsafe } {
+pub fn Display.power(d: Display, on: bool) -> bool needs { Kernel } {
     // 4 is FB_BLANK_POWERDOWN.
     if d.direct.is_some() { return (try Kernel.value(d.fd(), FBIOBLANK, if on { 0 } else { 4 })).is_ok() }
     let s = Scratch.new(SCRATCH) catch { std.os.Errno { .. } => return false }
@@ -389,7 +400,7 @@ pub fn Display.leave(mut d: Display) needs { Kernel, std.os.Libc } fails { Scree
 }
 
 /// Takes the display back. Whoever had it may have changed anything, so both buffers start over.
-pub fn Display.enter(mut d: Display) needs { Kernel, std.Unsafe } fails { ScreenError } {
+pub fn Display.enter(mut d: Display) needs { Kernel } fails { ScreenError } {
     if d.direct is .Some(was) {
         // Scrolling text may have moved the visible part.
         let now = FbShape.ask(d.fd())?
@@ -423,6 +434,7 @@ priv fn le32(b: [u8], i: u64) -> u32 {
     b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
 }
 
+/// Lets go of the display. The picture stays until something else draws.
 pub fn Display.close(move d: Display) needs { Kernel, std.os.Libc } {
     let Display { card, even, odd, .. } = move d
     let fd = card.borrow().raw_fd()

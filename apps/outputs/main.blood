@@ -2,7 +2,7 @@
 /// `outputs [CARD]`, by default `/dev/dri/card0`. CARD may be an fbdev such as `/dev/fb0`.
 namespace outputs
 
-fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fails { skjar.ScreenError } {
+fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc } fails { skjar.ScreenError } {
     let card = skjar.open_card(path)?
     let fd = card.borrow().raw_fd()
     if skjar.is_fbdev(path) {
@@ -39,7 +39,7 @@ fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fail
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, skjar.Kernel, std.os.Libc, std.Unsafe } {
+    provide { std.sys.Host, skjar.Kernel, std.os.Libc } {
         let args = std.os.args()
         try {
             std.sys.Stdio.write_out(report(if args.is_empty() { "/dev/dri/card0" } else { args[0] })?)?

@@ -64,6 +64,7 @@ pub struct Seat {
     pub down: u64 = 0
 }
 
+/// For a picture of this size, with the pointer in the middle.
 pub fn Seat.new(w: i64, h: i64, turn: Turn = .None) -> Seat { Seat { w, h, x: w / 2, y: h / 2, turn } }
 
 /// Forgets held keys: their release may never arrive, as when another console got it.

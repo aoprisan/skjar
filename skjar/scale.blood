@@ -31,10 +31,12 @@ priv fn Fonts.best(f: Fonts, px: i64) -> Font {
 /// A scale, and the fonts for it.
 pub struct Face { pub scale: i64, pub small: Font, pub body: Font, pub title: Font }
 
+/// The best fonts for this scale, in percent.
 pub fn Face.new(fonts: Fonts, scale: i64) -> Face {
     Face { scale, small: fonts.best(scaled(12, scale)), body: fonts.best(scaled(16, scale)), title: fonts.best(scaled(24, scale)) }
 }
 
+/// A length given for 100 percent, in pixels.
 pub fn Face.px(f: Face, n: i64) -> i64 { scaled(n, f.scale) }
 
 fn Face.font_view(f: Face, size: TextSize) -> view Font { match size { .Small => f.small, .Body => f.body, .Title => f.title } }

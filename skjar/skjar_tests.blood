@@ -23,6 +23,15 @@ priv fn frame(mut u: Ui<Msg>, s: State) -> Damage {
     u.show(move v)
 }
 
+test "the fonts inside the program are those of the files" {
+    provide { std.sys.SystemFs } {
+        let inside = Fonts.inter()
+        let files = Fonts.load("skjar/fonts")?
+        assert inside.all.len() == files.all.len() && files.all.len() == 11
+        for i in 0..files.all.len() { assert inside.all[i].data == files.all[i].data }
+    }
+}
+
 test "abi sizes match tools/abi.c" {
     assert std.mem.size_of<CardRes>() == 64
     assert std.mem.size_of<ModeInfo>() == 68

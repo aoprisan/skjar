@@ -1,6 +1,7 @@
 /// The input devices under `/dev/input`, each with its decoder.
 namespace skjar
 
+/// One `/dev/input/event*` that is open, or was: then `fd` is -1.
 pub struct Device { pub name: str, pub fd: i32, pub decoder: Decoder }
 
 /// Opens every device this process may read. Reading needs root or the `input` group.
@@ -80,6 +81,7 @@ pub fn Device.read(mut d: Device, mut s: Seat, mut out: Vec<Event>) -> bool need
     }
 }
 
+/// Closes it.
 pub fn Device.close(d: Device) needs { Kernel } {
     let _ = Kernel.close(d.fd) catch { std.os.Errno { .. } => 0 }
 }

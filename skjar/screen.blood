@@ -2,6 +2,7 @@
 /// Run it in the child of `supervise`.
 namespace skjar
 
+/// The display with every input device: what a program shows its `Ui` on. Linear, so it must be closed.
 pub linear struct Screen {
     priv display: Display, priv tty: i32, priv devices: Vec<Device>
     priv poll: std.sys.Poller, priv watch: std.sys.SignalWatcher
@@ -36,7 +37,7 @@ priv const DEVICES: u64 = 4
 /// card. `turn` is how the picture must be turned to stand upright; without one, the kernel is asked. A failure here can leave the
 /// console taken; the parent gives it back.
 pub fn Screen.open(card: str, tty: i32, turn: Option<Turn> = .None) -> Screen
-    needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals }
+    needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
     // Before the keyboard goes off: with nothing to read, nobody could get out again.
@@ -65,7 +66,7 @@ pub fn Screen.open(card: str, tty: i32, turn: Option<Turn> = .None) -> Screen
 }
 
 priv fn start_screen(card: str, tty: i32, turn: Option<Turn>, watch: std.sys.SignalWatcher) -> (Display, std.sys.Poller)
-    needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Poll, std.sys.Signals }
+    needs { Kernel, std.os.Libc, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
     let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => fail ScreenError { what: .Loop, code: 0 } }
@@ -141,7 +142,9 @@ priv fn Screen.unplug(mut s: Screen, i: u64) needs { Kernel, std.sys.Poll } {
     s.devices[i].fd = -1
 }
 
+/// In pixels, as the UI sees it: a turned panel is already upright.
 pub fn Screen.width(s: Screen) -> u64 { s.display.width() }
+/// Like `width`.
 pub fn Screen.height(s: Screen) -> u64 { s.display.height() }
 /// What suits this display, for `Ui.set_scale`.
 pub fn Screen.scale(s: Screen) -> i64 { s.display.scale() }
@@ -153,7 +156,7 @@ pub fn Screen.is_away(s: Screen) -> bool { s.away }
 pub fn Screen.lit(s: Screen) -> Lit { s.lit }
 
 /// Makes the panel bright, dim or dark. One that can't be switched off stays as it is.
-fn Screen.glow(mut s: Screen, to: Lit) needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs } fails { ScreenError } {
+fn Screen.glow(mut s: Screen, to: Lit) needs { Kernel, std.os.Libc, std.sys.Fs } fails { ScreenError } {
     if to == s.lit { return }
     if to == .Dark {
         s.display.settle()?
@@ -182,7 +185,7 @@ fn Screen.glow(mut s: Screen, to: Lit) needs { Kernel, std.os.Libc, std.Unsafe, 
 pub fn Screen.is_ready(s: Screen) -> bool { !s.away && s.lit != .Dark && !s.display.is_pending() }
 
 /// Puts `damage` of `src`, and the cursor, on the screen. Does nothing if neither changed.
-pub fn Screen.show(mut s: Screen, mut src: Surface, damage: Damage) needs { Kernel, std.Unsafe } fails { ScreenError } {
+pub fn Screen.show(mut s: Screen, mut src: Surface, damage: Damage) needs { Kernel } fails { ScreenError } {
     s.seat.scale = src.scale
     let now: Option<IRect> = if s.seat.cursor { .Some(cursor_box(s.seat.x, s.seat.y, src.scale).clip(src.bounds())) } else { .None }
     let area = if s.blank { Damage.of(src.bounds()) } else { damage.clone() }
@@ -212,7 +215,7 @@ priv const FLIP_LIMIT: u64 = 2_000_000_000
 /// Sleeps until there is input, `is_ready` changes, or `timeout_ns` passes, and returns the input.
 /// It may also return early with nothing: call it in a loop and compare clocks for a timer.
 pub fn Screen.wait(mut s: Screen, timeout_ns: Option<u64>) -> Vec<Event>
-    needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals }
+    needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
     let out: Vec<Event> = []
@@ -254,7 +257,7 @@ pub fn Screen.wait(mut s: Screen, timeout_ns: Option<u64>) -> Vec<Event>
 }
 
 priv fn Screen.switched(mut s: Screen, mut out: Vec<Event>)
-    needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals }
+    needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
     loop {
@@ -285,7 +288,7 @@ priv fn Screen.switched(mut s: Screen, mut out: Vec<Event>)
 }
 
 /// Lets go of the display and the devices. The console itself is the parent's to restore.
-pub fn Screen.close(move s: Screen) needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals } {
+pub fn Screen.close(move s: Screen) needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Signals } {
     let _ = (try s.glow(.Full)).is_ok()
     let Screen { display, devices, poll, watch, tty, plugs, .. } = move s
     if plugs >= 0 { let _ = Kernel.close(plugs) catch { std.os.Errno { .. } => 0 } }

@@ -28,11 +28,13 @@ priv const ARROW: [str; 19] = [
 /// Each of its pixels is a square of this many: whole ones, since it is only a dozen wide.
 priv fn cell(scale: i64) -> i64 { std.num.clamp((scale + 50) / 100, 1, 3) }
 
+/// What the cursor covers when it points at `x`, `y`.
 pub fn cursor_box(x: i64, y: i64, scale: i64 = 100) -> IRect { IRect { x, y, w: 12 * cell(scale), h: 19 * cell(scale) } }
 
 /// Pixels the cursor covered.
 pub struct Under { priv at: IRect, priv px: Vec<u32> }
 
+/// Draws the cursor, and returns what was under it for `unstamp`.
 pub fn Surface.stamp(mut s: Surface, x: i64, y: i64) -> Under {
     let at = cursor_box(x, y, s.scale).clip(s.bounds())
     let side = cell(s.scale).to_u64()
@@ -48,6 +50,7 @@ pub fn Surface.stamp(mut s: Surface, x: i64, y: i64) -> Under {
     Under { at, px: move px }
 }
 
+/// Takes the cursor away again.
 pub fn Surface.unstamp(mut s: Surface, move u: Under) {
     let w = u.at.w.to_u64()
     for i in 0..u.px.len() {

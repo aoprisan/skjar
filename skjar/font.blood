@@ -8,6 +8,7 @@ namespace skjar
     pub w: u64, pub h: u64, pub at: u64
 }
 
+/// A typeface at one size.
 pub struct Font {
     /// The size it was made for, in pixels.
     pub px: f32
@@ -19,6 +20,7 @@ priv fn f32_le(mut r: std.bytes.Reader) -> f32 fails { FontError } {
     std.f32.from_bits(v)
 }
 
+/// Reads a `.fbf` file. A broken one fails and never traps, not even later.
 pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
     if data.len() < 24 || data[0..4] != b"FBF1" { fail .Magic }
     let glyphs: Vec<Glyph> = []
@@ -52,6 +54,7 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
     Font { px, data: move data, ascent, descent, glyphs: move glyphs }
 }
 
+/// The glyph of a character, or `.None` if the font doesn't have it.
 pub fn Font.find(f: Font, code: u32) -> Option<Glyph> {
     let lo: u64 = 0
     let hi = f.glyphs.len()
@@ -84,6 +87,7 @@ pub fn Surface.text(mut s: Surface, f: Font, x: i64, y: i64, text: str, color: u
     pen.round().to_i64()
 }
 
+/// How wide `text` is on one line, in pixels.
 pub fn Font.width(f: Font, text: str) -> i64 {
     let w: f32 = 0.0
     for c in text.chars() { if f.find(c) is .Some(g) { w += g.advance } }

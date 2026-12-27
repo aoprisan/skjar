@@ -413,6 +413,21 @@ Limits:
 - The programs still end after 60 seconds without input unless told otherwise, so by default they never rest: use 0 as the number of seconds.
 - No lock: whoever touches the screen sees what was there.
 
+## Phase 22: something others can use. Done headless and in QEMU, not yet on hardware
+
+- `blood pkg add` works. Blood refuses `std.Unsafe` in a downloaded package, whatever the user approves ([#3764](https://github.com/anomalyco/blood/issues/3764) asks for a way). Calls into C may be approved, so `memcpy` from the C library now does the copying. The checks of the bounds are the same, and are still Blood's.
+- Copying a full HD picture out became faster on the development machine: 0.6 ms instead of at least 1.4 in XRGB8888, 0.8 instead of 1.4 in RGB565, and 1.2 and 1.5 instead of 1.9 and 1.8 when turned.
+- `Fonts.inter()` has the fonts inside the program, so it runs from any folder. They add about 360 kB, and unpacking takes less than 10 ms. `Fonts.load` still reads files, for other typefaces.
+- `apps/hello` is the smallest program, to copy. The README says how to use skjar in a project.
+- Every public function and type has a description.
+- GitHub runs the checks, without QEMU, on every push.
+
+Limits:
+
+- When Blood changes its rules for downloaded packages, this may need another look.
+- 64-bit Linux only. Built and run on x86-64 only.
+- No promise yet that names stay.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

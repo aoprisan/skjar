@@ -16,10 +16,34 @@ fn draw(s: State, mut v: skjar.View<Msg>) {
 }
 ```
 
+## Use it in your project
+
+**A preview:** tested headless and in QEMU, never on real hardware, with Blood 0.0.25 only. Names may still change.
+
+```sh
+blood new myapp && cd myapp
+blood pkg add github:aoprisan/skjar@v0.1.0 --path=skjar --allow-ffi --caps=.Clock --caps=.Env --caps=.Fs --caps=.Process
+```
+
+Then add `ffi: Ffi {}` to your `package.blood`, copy [`apps/hello/main.blood`](apps/hello/main.blood) over your `main.blood`, and change `namespace hello` to `namespace myapp`. `blood build myapp.main -o app` makes one file that needs no others: the fonts are inside. Run it as root on a text console, and keep SSH open the first time. Escape ends it.
+
+How such a program works:
+
+1. `main` starts the program again by `skjar.guard`. The first process only waits, and gives the console back if the second one crashes.
+2. The second opens the console and a `Screen`, makes a `Ui`, and loops: draw the page into a `View`, `Ui.show` it, `Screen.show` what changed, then `Screen.next` for the events.
+3. `Ui.event` turns an event into your own message, or into nothing. Your `update` changes the state.
+
+Every widget is in [`apps/widgets/main.blood`](apps/widgets/main.blood), and [`apps/notes`](apps/notes) is a whole program. `blood map --sig 'skjar.*'` lists what there is, with `blood show --docs` for one of them. To see a page without a display, call `Ui.show` alone and save `u.surface`, as `counter` does.
+
+`--allow-ffi` lets skjar call the C library, which means trusting it as much as your own code: it maps the display's memory and copies pixels there. The bounds are checked in [`skjar/scanout.blood`](skjar/scanout.blood), the only file that does so.
+
+## Work on skjar itself
+
 ```sh
 blood pkg lock
 blood check --all-errors && blood test && blood lint
 mkdir -p out
+blood build hello.main -o out/hello                                  # the smallest program, for a display only
 blood build counter.main -o out/counter && ./out/counter            # writes counter.png
 blood build widgets.main -o out/widgets && ./out/widgets            # writes widgets.png, every widget
 blood build notes.main -o out/notes && ./out/notes                  # writes notes.png; an editor for short notes

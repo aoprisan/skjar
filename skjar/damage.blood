@@ -4,12 +4,17 @@ namespace skjar
 /// Past this many, the two that waste least when joined become one.
 pub const BOXES: u64 = 8
 
+/// The parts of the picture that changed: a few boxes that never overlap.
 @derive(Eq, Show)
 pub struct Damage { priv boxes: Vec<IRect> }
 
+/// Nothing changed.
 pub fn Damage.none() -> Damage { Damage { boxes: [] } }
+/// One box changed.
 pub fn Damage.of(r: IRect) -> Damage { let d = Damage.none(); d.add(r); d }
+/// The boxes, in no particular order.
 pub fn Damage.boxes_view(d: Damage) -> [IRect] { d.boxes.view_of() }
+/// Whether nothing changed.
 pub fn Damage.is_empty(d: Damage) -> bool { d.boxes.is_empty() }
 
 priv fn area(r: IRect) -> i64 { r.w * r.h }
@@ -17,6 +22,7 @@ priv fn area(r: IRect) -> i64 { r.w * r.h }
 /// Pixels in the box around both that are in neither (less than zero if they overlap a lot).
 priv fn waste(a: IRect, b: IRect) -> i64 { area(a.cover(b)) - area(a) - area(b) }
 
+/// Adds a box. It may be joined with others, which can cover a little more.
 pub fn Damage.add(mut d: Damage, r: IRect) {
     if r.is_empty() { return }
     let new = r
@@ -48,8 +54,10 @@ priv fn Damage.drop_at(mut d: Damage, i: u64) {
     d.boxes.truncate(d.boxes.len() - 1)
 }
 
+/// Adds all boxes of another.
 pub fn Damage.add_all(mut d: Damage, more: Damage) { for r in more.boxes { d.add(r) } }
 
+/// What lies inside `to`.
 pub fn Damage.clip(d: Damage, to: IRect) -> Damage {
     let out = Damage.none()
     for r in d.boxes { out.add(r.clip(to)) }

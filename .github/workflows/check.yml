@@ -1,0 +1,29 @@
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh
+          sh install.sh --version 0.0.25
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check --all-errors
+      - run: blood test
+      - run: blood lint
+      - name: The packed fonts are those of the files
+        run: python3 tools/fonts.py check
+      - name: Build the apps
+        run: |
+          mkdir -p out
+          for a in hello counter widgets notes outputs crashcheck hwtest; do blood build $a.main -o out/$a; done
+      - name: The console survives a crash
+        run: ./out/crashcheck

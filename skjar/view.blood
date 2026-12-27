@@ -28,6 +28,7 @@ pub enum Act<Msg> {
     Edit { make: fn(move str) -> Msg }
 }
 
+/// One widget or box, as `View` declared it.
 pub struct Node<Msg> {
     pub kind: Kind, pub pop: Pop, pub key: str, pub parent: u64
     /// One past this node's last descendant.
@@ -57,8 +58,10 @@ pub fn Node.is_stop<Msg>(n: Node<Msg>) -> bool { if n.kind == .Pop { return fals
 /// Whether its text can be edited.
 fn Node.edits<Msg>(n: Node<Msg>) -> bool { n.kind == .Input || n.kind == .Area }
 
+/// The page a program declares anew for each frame, and hands to `Ui.show`.
 pub struct View<Msg> { pub nodes: Vec<Node<Msg>>, priv open: Vec<u64> }
 
+/// An empty page.
 pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
@@ -85,10 +88,12 @@ priv fn group<Msg>(mut v: View<Msg>, kind: Kind, key: str, look: Box, body: (mut
     v.nodes[at].end = v.nodes.len()
 }
 
+/// A box whose content is one below the other. `body` declares it.
 pub fn View.col<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>) -> ()) {
     group(mut v, .Col, key, look, body)
 }
 
+/// A box whose content is side by side.
 pub fn View.row<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>) -> ()) {
     group(mut v, .Row, key, look, body)
 }
@@ -113,6 +118,7 @@ pub fn View.text<Msg>(mut v: View<Msg>, key: str, text: str, size: TextSize = .B
     let _ = add(mut v, move n)
 }
 
+/// A button. A press sends `msg`.
 pub fn View.button<Msg>(mut v: View<Msg>, key: str, text: str, move msg: Msg) {
     let _ = add(mut v, node(.Button, key, Box { pad: 12, radius: 8 }, text, .Send { msg: move msg }))
 }
@@ -122,12 +128,14 @@ pub fn View.tile<Msg>(mut v: View<Msg>, key: str, w: Size, h: Size, text: str, m
     let _ = add(mut v, node(.Button, key, Box { w, h, pad: 12, radius: 8 }, text, .Send { msg: move msg }))
 }
 
+/// A switch. A press sends `msg`; the program then changes `on`.
 pub fn View.toggle<Msg>(mut v: View<Msg>, key: str, on: bool, move msg: Msg) {
     let n = node(.Toggle, key, Box {}, "", .Send { msg: move msg })
     n.on = on
     let _ = add(mut v, move n)
 }
 
+/// A box to tick, with its text. A press sends `msg`; the program then changes `on`.
 pub fn View.check<Msg>(mut v: View<Msg>, key: str, text: str, on: bool, move msg: Msg) {
     let n = node(.Check, key, Box {}, text, .Send { msg: move msg })
     n.on = on

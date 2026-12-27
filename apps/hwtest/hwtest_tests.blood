@@ -133,7 +133,7 @@ test "every page fits 640x480, with each button whole and none on top of another
         let r = Report.new("Some Processor With A Long Name @ 3.00GHz, 16 cores, 64000 MiB")
         r.tests[1] = Test { job: .Memory, status: .Running, done: 1, total: 3, note: "31000 MiB, pass 2 of 3" }
         let main = State { report: .Some(move r) }
-        let u = new_ui(640, 480) catch { Fault { .. } => { assert false; return } }
+        let u = new_ui(640, 480)
         for page in [Page.Main, .Colour { at: 4 }, .Judge, .Tiles, .Letters] {
             main.page = page
             main.hit = Vec.filled<bool>(COLS * ROWS, false)
@@ -154,7 +154,7 @@ test "every page fits 640x480, with each button whole and none on top of another
 test "on 400x240 every button of the main page can be reached by Tab, and is whole" {
     provide { std.sys.SystemFs } {
         let s = State { report: .Some(Report.new("A processor, 1 core, 512 MiB")) }
-        let u = new_ui(400, 240) catch { Fault { .. } => { assert false; return } }
+        let u = new_ui(400, 240)
         let _ = show(mut u, s)
         let seen: u64 = 0
         for key in ["cpu-go", "keyboard-go", "all", "stop", "end"] {

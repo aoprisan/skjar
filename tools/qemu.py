@@ -22,7 +22,7 @@ OUT = os.path.abspath("out/qemu")
 HEADLESS = threading.Lock()
 # Where `notes` keeps its files, here and in the guest: a dialog shows the path.
 NOTES = f"{OUT}/notes-files"
-APPS = ["counter", "outputs", "widgets", "notes", "hwtest"]
+APPS = ["hello", "counter", "outputs", "widgets", "notes", "hwtest"]
 MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch", "i2c-stub", "ktz8866"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
@@ -53,13 +53,14 @@ PS1= exec setsid sh -c 'exec </dev/ttyS0 >/dev/ttyS0 2>&1; stty -echo; echo gues
 # Runs on the guest's serial line: Ubuntu's busybox has no pgrep.
 PID_OF = r"""#!/bin/sh
 for p in /proc/[0-9]*; do
-  case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *"counter $1 "*|*"notes $1 "*|*"hwtest $1 "*) echo ${p#/proc/};; esac
+  case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *"hello $1 "*|*"counter $1 "*|*"notes $1 "*|*"hwtest $1 "*) echo ${p#/proc/};; esac
 done
 """
 # Typed by name, so that the test needs few keys. `mark` proves the keyboard and the screen work.
 SCRIPTS = {
     "mark": "clear; echo console works $((6*7)); echo $((6*7)) > /tmp/mark\n",
     "ui": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "hello": "echo running > /tmp/log; hello; echo code $? >> /tmp/log\n",
     "brief": "counter --screen /dev/dri/card0 /dev/tty 1 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "page": f"NOTES_LOG=1 notes --folder {NOTES} --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
@@ -112,7 +113,7 @@ def modules():
 
 
 def new_root(root, apps):
-    """A tree with busybox, the apps with their libraries, and the font."""
+    """A tree with busybox, and the apps with their libraries. No font: they carry their own."""
     shutil.rmtree(root, ignore_errors=True)
     for d in ["bin", "proc", "sys", "dev", "tmp", "run", "skjar"]:
         os.makedirs(f"{root}/{d}")
@@ -125,7 +126,6 @@ def new_root(root, apps):
         for lib in re.findall(r"(/\S+)", run("ldd", f"out/{app}", capture_output=True, text=True).stdout):
             os.makedirs(root + os.path.dirname(lib), exist_ok=True)
             shutil.copy(lib, root + lib)
-    shutil.copytree("skjar/fonts", f"{root}/skjar/fonts")
 
 
 def write_scripts(root, scripts):
@@ -415,6 +415,24 @@ def killed(t):
     t.start("brief")
     t.ended(0)
     t.back("after a second run that ends normally")
+
+
+def starter(t):
+    """The app that others copy. Neither it nor the guest has any font file."""
+    t.start("hello")
+    time.sleep(3)
+    first = t.g.shot("hello")
+    lit = len(set(first[2][i:i + 3] for i in range(0, len(first[2]), 3)))
+    t.check(f"it shows its page, in {lit} colors", first != t.text and lit > 20)
+    # More has the focus after one Tab.
+    t.g.press("tab")
+    focused = t.g.shot("hello-focus")
+    t.g.press("ret")
+    time.sleep(1)
+    t.check("Tab and Enter each change it", len({first[2], focused[2], t.g.shot("hello-tapped")[2]}) == 3)
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
 
 
 def told(t):
@@ -1623,7 +1641,7 @@ def hwtest(t):
 
 
 LANES = {
-    killed: [], told: [], stuck: [], unsupervised: [], keys: [], switch: [],
+    starter: [], killed: [], told: [], stuck: [], unsupervised: [], keys: [], switch: [],
     mouse: ["virtio-mouse-pci"], tablet: ["virtio-tablet-pci"], touch: ["virtio-multitouch-pci"],
     hwtest: ["-drive driver=null-co,read-zeroes=on,size=64M,if=none,id=good", "virtio-blk-pci,drive=good",
              "-drive driver=blkdebug,image.driver=null-co,image.read-zeroes=on,image.size=256M,inject-error.0.event=none,"

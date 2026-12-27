@@ -1,0 +1,69 @@
+/// The smallest program with skjar. Run it as root on a text console: `hello`. Escape ends it.
+namespace hello
+
+/// What the user can do, and what the program knows.
+@derive(Copy, Eq) enum Msg { More, Lights }
+@derive(Copy) struct State { n: i64 = 0, on: bool = false }
+
+/// The whole page, written anew for each frame. skjar finds out what changed.
+fn draw(s: State, mut v: skjar.View<Msg>) {
+    v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
+        v.label("title", "Hello", .Title)
+        v.label("n", "Tapped ${s.n} times")
+        v.button("more", "Tap me", .More)
+        v.toggle("lights", s.on, .Lights)
+    }
+}
+
+fn update(mut s: State, m: Msg) {
+    match m { .More => s.n += 1, .Lights => s.on = !s.on }
+}
+
+/// The loop: draw, wait, act.
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>)
+    needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { skjar.ScreenError }
+{
+    let s = State {}
+    // Runs until Escape; the screen rests when nobody is there. A number instead of 0 is a limit.
+    let patience = skjar.Patience.new(0, skjar.Rest.usual())
+    loop {
+        if screen.is_ready() {
+            let v = skjar.View.new<Msg>()
+            draw(s, mut v)
+            let damage = u.show(move v, .Some(std.sys.Clock.now()))
+            screen.show(mut u.surface, damage)?
+        }
+        let .Some(events) = screen.next(mut patience, u.is_moving())? else { return }
+        for e in events {
+            if e == .Escape { return }
+            if u.event(e) is .Some(m) { update(mut s, m) }
+        }
+    }
+}
+
+/// The process that draws. If it crashes, the one that started it gives the console back.
+fn child() needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, skjar.ScreenError }
+{
+    let tty = skjar.open_tty("/dev/tty")?
+    let screen = skjar.Screen.open("/dev/dri/card0", tty)?
+    let u = skjar.Ui.new<Msg>(screen.width(), screen.height(), skjar.Fonts.inter())
+    u.set_scale(screen.scale())
+    let ran = try run(mut screen, mut u)
+    screen.close()
+    ran?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, skjar.Kernel, std.os.Libc } {
+        try {
+            if std.os.args() == ["--child"] { child()?; return 0 }
+            // Starts this program again as `--child`, and waits for it.
+            skjar.guard("/dev/tty", ["--child"])?.status()
+        } catch {
+            skjar.ScreenError { what, code } => { std.sys.Stdio.eprintln("hello: ${skjar.ScreenError { what, code }.message()}"); 1 }
+            e => { std.sys.Stdio.eprintln("hello: this needs a text console, as root"); 1 }
+        }
+    }
+}

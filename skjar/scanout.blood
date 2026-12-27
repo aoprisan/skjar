@@ -6,12 +6,14 @@ namespace skjar
 /// heap, so its address can't move or be freed while an ioctl holds it.
 pub linear struct Scratch { priv addr: u64, priv bytes: u64 }
 
+/// Room for `bytes`, all zero.
 pub fn Scratch.new(bytes: u64) -> Scratch needs { Kernel } fails { std.os.Errno } {
     let addr = Kernel.mmap(0, bytes, 3, 0x22, -1, 0) // private, anonymous: starts zeroed
     if addr == std.u64.MAX { fail std.os.Errno { code: 12 } }
     Scratch { addr, bytes }
 }
 
+/// Gives the memory back.
 pub fn Scratch.close(move s: Scratch) needs { Kernel } {
     let Scratch { addr, bytes } = move s
     let _ = Kernel.munmap(addr, bytes) catch { std.os.Errno { .. } => 0 }
@@ -20,18 +22,40 @@ pub fn Scratch.close(move s: Scratch) needs { Kernel } {
 /// The address `at` bytes in, for a kernel struct's pointer field.
 pub fn Scratch.at(s: Scratch, at: u64) -> u64 { s.addr + at }
 
-pub fn Scratch.put(s: Scratch, at: u64, v: u32) needs { std.Unsafe } {
+/// Writes one number for the kernel to read, `at` bytes in.
+pub fn Scratch.put(s: Scratch, at: u64, v: u32) needs { Kernel } {
     assert at <= s.bytes && s.bytes - at >= 4
-    std.ffi.MutPtr.from_raw<u32>(s.addr + at).write(v)
+    let _ = Kernel.copy_u32(s.addr + at, [v], 4)
 }
 
-/// Copies out `n` values the kernel wrote `at` bytes in.
-pub fn Scratch.take<T: std.Copy>(s: Scratch, at: u64, n: u64) -> Vec<T> needs { std.Unsafe } {
-    let size = std.mem.size_of<T>()
+/// The address of `n` values of `size` bytes, `at` bytes in, if they all lie inside.
+priv fn Scratch.span(s: Scratch, at: u64, n: u64, size: u64) -> u64 {
     assert at <= s.bytes && n <= (s.bytes - at) / size
-    let src = std.ffi.Ptr.from_raw<T>(s.addr + at)
-    let out: Vec<T> = Vec.with_capacity<T>(n)
-    for i in 0..n { out.push(src.read_at(i)) }
+    s.addr + at
+}
+
+/// Copies out `n` numbers the kernel wrote `at` bytes in.
+pub fn Scratch.take_u32(s: Scratch, at: u64, n: u64) -> Vec<u32> needs { Kernel } {
+    let from = s.span(at, n, 4)
+    let out = Vec.filled<u32>(n, 0)
+    if n > 0 { let _ = Kernel.read_u32(mut out, from, n * 4) }
+    out
+}
+
+/// Like `take_u32`.
+pub fn Scratch.take_u64(s: Scratch, at: u64, n: u64) -> Vec<u64> needs { Kernel } {
+    let from = s.span(at, n, 8)
+    let out = Vec.filled<u64>(n, 0)
+    if n > 0 { let _ = Kernel.read_u64(mut out, from, n * 8) }
+    out
+}
+
+/// Like `take_u32`.
+pub fn Scratch.take_modes(s: Scratch, at: u64, n: u64) -> Vec<ModeInfo> needs { Kernel } {
+    let size = std.mem.size_of<ModeInfo>()
+    let from = s.span(at, n, size)
+    let out = Vec.filled<ModeInfo>(n, ModeInfo {})
+    if n > 0 { let _ = Kernel.read_modes(mut out, from, n * size) }
     out
 }
 
@@ -42,6 +66,7 @@ pub linear struct Scanout {
     priv skip: u64
 }
 
+/// Maps `rows` rows of `stride` bytes, `offset` bytes into `fd`.
 pub fn Scanout.map(fd: i32, offset: u64, stride: u64, rows: u64) -> Scanout needs { Kernel } fails { std.os.Errno } {
     let bytes = stride * rows
     let addr = Kernel.mmap(0, bytes, 3, 1, fd, offset)
@@ -59,6 +84,7 @@ pub fn Scanout.map_part(fd: i32, bytes: u64, skip: u64, stride: u64) -> Scanout 
 /// Maps nothing, and takes no pixels.
 pub fn Scanout.nothing() -> Scanout { Scanout { addr: 0, bytes: 0, stride: 0, skip: 0 } }
 
+/// Unmaps it.
 pub fn Scanout.close(move s: Scanout) needs { Kernel } fails { std.os.Errno } {
     let Scanout { addr, bytes, .. } = move s
     if bytes > 0 { let _ = Kernel.munmap(addr, bytes)? }
@@ -69,7 +95,7 @@ pub fn Scanout.close(move s: Scanout) needs { Kernel } fails { std.os.Errno } {
 priv const BLOCK: u64 = 16
 
 /// Copies one damaged box of `src` out, in the panel's format and turned its way.
-pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool, turn: Turn = .None) needs { std.Unsafe } {
+pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool, turn: Turn = .None) needs { Kernel } {
     let c = damage.clip(src.bounds())
     if c.is_empty() { return }
     let d = turn.place_box(src.w.to_i64(), src.h.to_i64(), c)
@@ -77,8 +103,9 @@ pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool, tu
     let y0 = d.y.to_u64()
     let w = d.w.to_u64()
     let h = d.h.to_u64()
+    let thin = Vec.filled<u16>(if rgb565 { w } else { 0 }, 0)
     if turn == .None {
-        for y in y0..y0 + h { s.put(x0, y, src.px[y * src.w + x0..y * src.w + x0 + w], rgb565) }
+        for y in y0..y0 + h { s.put(x0, y, src.px[y * src.w + x0..y * src.w + x0 + w], mut thin) }
         return
     }
     // The pixel shown at the box's corner, and how far away its neighbours right and below are.
@@ -94,7 +121,7 @@ pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool, tu
             let at = top + x.to_i64() * right
             for k in 0..n { lines[k * w + x] = src.px[(at + k.to_i64() * below).to_u64()] }
         }
-        for k in 0..n { s.put(x0, y0 + y + k, lines[k * w..k * w + w], rgb565) }
+        for k in 0..n { s.put(x0, y0 + y + k, lines[k * w..k * w + w], mut thin) }
         y += n
     }
 }
@@ -106,21 +133,23 @@ priv fn source_of(src: Surface, turn: Turn, x: i64, y: i64) -> i64 {
     p.1 * src.w.to_i64() + p.0
 }
 
-/// One row of pixels, starting at `x`, `y` of the panel.
-priv fn Scanout.put(s: Scanout, x: u64, y: u64, row: [u32], rgb565: bool) needs { std.Unsafe } {
-    let size: u64 = if rgb565 { 2 } else { 4 }
+/// One row of pixels, starting at `x`, `y` of the panel. `thin` has room for them in RGB565, or is
+/// empty if the panel takes XRGB8888.
+priv fn Scanout.put(s: Scanout, x: u64, y: u64, row: [u32], mut thin: [u16]) needs { Kernel } {
+    let size: u64 = if thin.len() > 0 { 2 } else { 4 }
     let at = s.skip + y * s.stride + x * size
-    assert (x + row.len()) * size <= s.stride && at + row.len() * size <= s.bytes
-    if rgb565 { put_565(std.ffi.MutPtr.from_raw<u16>(s.addr + at), row, x, y) } else {
-        let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(s.addr + at)
-        for i in 0..row.len() { dst.write_at(i, row[i]) }
-    }
+    let bytes = row.len() * size
+    assert (x + row.len()) * size <= s.stride && at + bytes <= s.bytes
+    if size == 4 { let _ = Kernel.copy_u32(s.addr + at, row, bytes); return }
+    assert thin.len() == row.len()
+    put_565(mut thin, row, x, y)
+    let _ = Kernel.copy_u16(s.addr + at, thin, bytes)
 }
 
 /// Eight pixels at once, each lane the same steps as `pack_565`. Written out because the compiler
 /// doesn't find it by itself; it is what makes 16 bits as fast to copy out as 32.
 @overflow(wrap)
-priv fn put_565(dst: std.ffi.MutPtr<u16>, row: [u32], x: u64, y: u64) needs { std.Unsafe } {
+priv fn put_565(mut dst: [u16], row: [u32], x: u64, y: u64) {
     let add = dither4(x, y)
     // The dither repeats after four.
     let more = std.simd.u32x8.from_array([add[0], add[1], add[2], add[3], add[0], add[1], add[2], add[3]])
@@ -138,8 +167,8 @@ priv fn put_565(dst: std.ffi.MutPtr<u16>, row: [u32], x: u64, y: u64) needs { st
         let over = low & high
         let v = low | high | ((over + over) - (over >> 7))
         let q = std.simd.u32x8.to_array(((v >> 8) & red) | ((v >> 5) & green) | ((v >> 3) & blue))
-        for k in 0..8 { dst.write_at(i + k, q[k].to_u16()) }
+        for k in 0..8 { dst[i + k] = q[k].to_u16() }
         i += 8
     }
-    while i < row.len() { dst.write_at(i, pack_565(row[i], add[i & 3])); i += 1 }
+    while i < row.len() { dst[i] = pack_565(row[i], add[i & 3]); i += 1 }
 }

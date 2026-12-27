@@ -21,18 +21,14 @@ fn show(mut u: skjar.Ui<Msg>, s: State) -> skjar.Damage {
     u.show(move v)
 }
 
-fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> needs { std.sys.Fs } fails { Fault } {
-    let fonts = skjar.Fonts.load("skjar/fonts") catch {
-        std.sys.IoError { path, .. } => fail Fault { msg: "can't read $path; run from the repository root" }
-        _ => fail Fault { msg: "a file in skjar/fonts is not a font" }
-    }
-    skjar.Ui.new<Msg>(w, h, move fonts)
+fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> {
+    skjar.Ui.new<Msg>(w, h, skjar.Fonts.inter())
 }
 
 fn headless(w: u64, h: u64, path: str, events: [skjar.Event]) needs { std.sys.Fs } fails { Fault } {
     let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Fault { msg: "can't read $path" }, std.Malformed { .. } => fail Fault { msg: "$path is not text" } }
     let report = decode(text) ?? { fail Fault { msg: "$path is not a report" } }
-    let u = new_ui(w, h)?
+    let u = new_ui(w, h)
     let s = State { report: .Some(move report) }
     let _ = show(mut u, s)
     for e in events {
@@ -123,12 +119,12 @@ fn keep(dir: str) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails 
 // The UI
 
 fn child(at: Setup)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+    needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { Fault }
 {
     std.sys.Process.ignore_sigpipe()
     let tty = skjar.open_tty(at.tty) catch { e => fail Fault { msg: "can't open the console: $e" } }
-    let u = new_ui(1, 1)?
+    let u = new_ui(1, 1)
     let screen = skjar.Screen.open(at.card, tty) catch { e => fail Fault { msg: e.message() } }
     u.resize(screen.width(), screen.height())
     u.set_scale(screen.scale())
@@ -141,7 +137,7 @@ fn child(at: Setup)
 priv const SECOND: u64 = 1_000_000_000
 
 fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, at: Setup)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
+    needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
     fails { skjar.ScreenError }
 {
     let s = State {}
@@ -214,7 +210,7 @@ fn number(s: str) -> u64 fails { Fault } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, skjar.Kernel, Sys, std.os.Libc, std.Unsafe } {
+    provide { std.sys.Host, skjar.Kernel, Sys, std.os.Libc } {
         let args = std.os.args()
         try {
             if args.len() >= 1 && args.len() <= 3 && args[0] == "--screen" { return first(args.slice(1, args.len()))? }

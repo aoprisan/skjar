@@ -3,6 +3,7 @@ namespace skjar
 
 @derive(Copy, Eq, Show) pub struct IRect { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
 
+/// What both boxes cover, possibly nothing.
 pub fn IRect.clip(a: IRect, b: IRect) -> IRect {
     let x0 = std.num.max(a.x, b.x)
     let y0 = std.num.max(a.y, b.y)
@@ -11,8 +12,10 @@ pub fn IRect.clip(a: IRect, b: IRect) -> IRect {
     IRect { x: x0, y: y0, w: std.num.max(x1 - x0, 0), h: std.num.max(y1 - y0, 0) }
 }
 
+/// Whether the pixel at `x`, `y` is inside.
 pub fn IRect.has(a: IRect, x: i64, y: i64) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
 
+/// Whether it covers no pixel.
 pub fn IRect.is_empty(a: IRect) -> bool { a.w <= 0 || a.h <= 0 }
 
 /// The smallest box around both; an empty box adds nothing.
@@ -24,16 +27,19 @@ pub fn IRect.cover(a: IRect, b: IRect) -> IRect {
     IRect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
 }
 
+/// A picture in memory, `0xRRGGBB` for each pixel. Drawing stays inside `clip`.
 pub struct Surface {
     pub w: u64, pub h: u64, pub px: Vec<u32>, pub clip: IRect
     /// What it was drawn at, in percent. Only the mouse cursor, drawn last, needs to know.
     pub scale: i64
 }
 
+/// A black picture.
 pub fn Surface.new(w: u64, h: u64) -> Surface {
     Surface { w, h, px: Vec.filled<u32>(w * h, 0), clip: IRect { x: 0, y: 0, w: w.to_i64(), h: h.to_i64() }, scale: 100 }
 }
 
+/// All of it.
 pub fn Surface.bounds(s: Surface) -> IRect { IRect { x: 0, y: 0, w: s.w.to_i64(), h: s.h.to_i64() } }
 
 /// `cov` is 0..=255 coverage of `src` over `dst`, two channels at a time.
@@ -45,6 +51,7 @@ pub fn blend(dst: u32, src: u32, cov: u32) -> u32 {
     rb | g
 }
 
+/// Fills a box with one color.
 pub fn Surface.fill_rect(mut s: Surface, r: IRect, color: u32) {
     let c = r.clip(s.clip).clip(s.bounds())
     if c.w == 0 || c.h == 0 { return }
@@ -94,6 +101,7 @@ pub fn Surface.fill_round(mut s: Surface, r: IRect, radius: i64, color: u32) {
     }
 }
 
+/// Lays a color over one pixel, from 0 (nothing) to 255 (all of it).
 @inline
 pub fn Surface.mix(mut s: Surface, x: i64, y: i64, color: u32, cov: u32) {
     if !s.clip.has(x, y) || !s.bounds().has(x, y) { return }
@@ -112,6 +120,7 @@ pub fn Surface.shaded(s: Surface) -> Surface {
     out
 }
 
+/// What to add to four pixels side by side before `pack_565`, so that few colors look like more.
 pub fn dither4(x: u64, y: u64) -> [u32; 4] {
     let add: [u32; 4] = [0; 4]
     for i in 0..4 {

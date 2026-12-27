@@ -3,6 +3,7 @@
 /// restores it however the child ends: return, trap, or a signal it can't catch.
 namespace skjar
 
+/// The console's state before the UI took it, or `.None` for a part that it doesn't have.
 @derive(Copy, Eq, Show)
 pub struct Saved { pub term: Option<Termios>, pub kd: Option<i32>, pub kb: Option<i32>, pub vt: Option<VtMode> }
 
