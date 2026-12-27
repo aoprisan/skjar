@@ -142,6 +142,8 @@ pub shareable extern service Kernel {
     fn page_flip(fd: i32, req: u64, ...mut a: PageFlip) -> i32 fails { std.os.Errno } = "ioctl"
     fn poll(mut fds: PollPair, n: u64, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn inotify_init1(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    fn inotify_add_watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
     fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall"
     fn crtc(fd: i32, req: u64, ...mut a: Crtc) -> i32 fails { std.os.Errno } = "ioctl"
     fn create_dumb(fd: i32, req: u64, ...mut a: CreateDumb) -> i32 fails { std.os.Errno } = "ioctl"

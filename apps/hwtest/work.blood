@@ -1,0 +1,284 @@
+/// The tests that need nobody watching, in slices of about 20 ms, so that the backend can answer in
+/// between. They only read: nothing here writes to a disk.
+namespace hwtest
+
+@repr(C) @derive(Copy, Eq, Show) struct CpuMask { bits: [u64; 16] = [0; 16] }
+
+shareable extern service Sys {
+    fn sched_getaffinity(pid: i32, bytes: u64, mut mask: CpuMask) -> i32 fails { std.os.Errno } = "sched_getaffinity"
+    fn sched_setaffinity(pid: i32, bytes: u64, mask: CpuMask) -> i32 fails { std.os.Errno } = "sched_setaffinity"
+    fn accept4(fd: i32, addr: u64, len: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
+}
+
+fn CpuMask.cores(m: CpuMask) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..1024u64 { if (m.bits[i / 64] >> (i % 64)) & 1 == 1 { out.push(i) } }
+    out
+}
+
+fn CpuMask.one(core: u64) -> CpuMask {
+    let m = CpuMask {}
+    m.bits[core / 64] = 1u64 << (core % 64)
+    m
+}
+
+@derive(Eq, Show) struct Disk { name: str, bytes: u64 }
+
+struct Work {
+    job: Job
+    /// How often this test ran before, so that a disk is read elsewhere each time.
+    run: u64
+    /// Which core, disk or chunk; how far in it; and which pass.
+    at: u64 = 0, inner: u64 = 0, pass: u64 = 0
+    bad: u64 = 0, first: str = ""
+    cores: Vec<u64> = [], all_cores: CpuMask = CpuMask {}, since: u64 = 0
+    /// How many chunks to test, and the machine's MiB.
+    wanted: u64 = 0, mib: u64 = 0, chunks: Vec<Vec<u64>> = []
+    disks: Vec<Disk> = [], fd: i32 = -1
+}
+
+// Processor
+
+const CORE_NS: u64 = 1_500_000_000
+const SLICE_NS: u64 = 20_000_000
+
+/// SHA-256 of `hash_input`, and the bits of `sum_of_roots`. Both were worked out with Python.
+priv const HASH: [u8; 32] = [0xd2, 0xc6, 0xec, 0xc2, 0x1e, 0xa3, 0xd1, 0x92, 0xb5, 0x94, 0xa3, 0x09, 0x23, 0x96, 0xa3, 0xfe, 0xa6, 0x08, 0x74, 0xdd, 0x77, 0x9d, 0x87, 0x0b, 0x19, 0xea, 0x78, 0xca, 0x94, 0x12, 0xb3, 0xf2]
+priv const ROOTS: u64 = 0x407178a3e1a933d7
+
+fn hash_input() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..262144u64 { out.push((i * 31 + (i >> 8) + 7).to_u8()) }
+    out
+}
+
+fn sum_of_roots() -> f64 {
+    let s: f64 = 0.0
+    for i in 1i64..20001 { s += i.to_f64().sqrt() / (i + 1).to_f64() }
+    s
+}
+
+/// Integer and floating-point sums whose answers are known.
+fn core_is_right(input: [u8]) -> bool { std.crypto.sha256(input) == HASH && std.f64.to_bits(sum_of_roots()) == ROOTS }
+
+priv fn step_cpu(mut w: Work, mut t: Test) -> bool needs { Sys, std.sys.Clock } {
+    let n = w.cores.len()
+    if n == 0 { t.status = .Failed; t.note = "can't tell which cores there are"; return true }
+    let now = std.sys.Clock.now()
+    if w.inner == 0 {
+        // A core that went away can't be tested, and must not count as tested.
+        if (try Sys.sched_setaffinity(0, 128, CpuMask.one(w.cores[w.at]))).is_err() { w.bad += 1; w.first = "core ${w.cores[w.at]} can't be used" }
+        w.since = now
+        w.inner = 1
+    }
+    let input = hash_input()
+    while std.sys.Clock.now() - now < SLICE_NS {
+        if !core_is_right(input) {
+            if w.bad == 0 { w.first = "core ${w.cores[w.at]} got a wrong answer" }
+            w.bad += 1
+        }
+    }
+    let spent = std.num.min(std.sys.Clock.now() - w.since, CORE_NS)
+    t.total = (n * CORE_NS / 1_000_000).to_i64()
+    t.done = ((w.at * CORE_NS + spent) / 1_000_000).to_i64()
+    t.note = "core ${w.at + 1} of $n"
+    if spent < CORE_NS { return false }
+    w.inner = 0
+    w.at += 1
+    if w.at < n { return false }
+    settle(w, mut t, if n == 1 { "1 core" } else { "$n cores, one after the other" })
+    true
+}
+
+priv fn settle(w: Work, mut t: Test, good: str) {
+    t.status = if w.bad == 0 { .Passed } else { .Failed }
+    t.note = if w.bad == 0 { good.clone() } else { w.first.clone() }
+}
+
+// Memory
+
+/// 4 MiB in 64-bit words.
+const CHUNK: u64 = 524288
+
+/// Every word gets a value that depends on its own place, so a wrong address line shows too.
+@inline @overflow(wrap)
+priv fn pattern(i: u64, flip: u64) -> u64 { (i * 0x9e37_79b9_7f4a_7c15) ^ flip }
+
+fn write_chunk(mut c: Vec<u64>, base: u64, flip: u64) {
+    let n = c.len()
+    let row = c.items.slice_mut(0, n)
+    for i in 0..n { row[i] = pattern(base + i, flip) }
+}
+
+fn wrong_words(c: [u64], base: u64, flip: u64) -> u64 {
+    let bad: u64 = 0
+    for i in 0..c.len() { if c[i] != pattern(base + i, flip) { bad += 1 } }
+    bad
+}
+
+/// The value in kB that `/proc/meminfo` gives for `name`.
+fn meminfo(text: str, name: str) -> u64 {
+    for line in text.lines() {
+        if !line.starts_with("$name:") { continue }
+        for w in line.split(" ") {
+            let v: Option<u64> = try std.num.parse_u64(w)
+            if v is .Some(v) { return v }
+        }
+    }
+    0
+}
+
+/// Pass 0 writes, 1 checks and writes the opposite bits, 2 checks those.
+priv fn step_memory(mut w: Work, mut t: Test) -> bool {
+    let n = w.wanted
+    let base = w.at * CHUNK
+    let ones = std.u64.MAX
+    if w.pass == 0 { w.chunks.push(Vec.filled<u64>(CHUNK, 0)) }
+    let bad = match w.pass { 0 => 0, 1 => wrong_words(w.chunks[w.at], base, 0), _ => wrong_words(w.chunks[w.at], base, ones) }
+    if bad > 0 && w.bad == 0 { w.first = "wrong in pass ${w.pass}, first in MiB ${w.at * 4}" }
+    w.bad += bad
+    if w.pass < 2 { write_chunk(mut w.chunks[w.at], base, if w.pass == 0 { 0 } else { ones }) }
+    w.at += 1
+    t.total = (3 * n).to_i64()
+    t.done = (w.pass * n + w.at).to_i64()
+    t.note = "${n * 4} MiB, pass ${w.pass + 1} of 3"
+    if w.at < n { return false }
+    w.at = 0
+    w.pass += 1
+    if w.pass < 3 { return false }
+    w.chunks = []
+    settle(w, mut t, "${n * 4} of ${w.mib} MiB, the rest is in use")
+    true
+}
+
+// Disks
+
+const PLACES: u64 = 256
+const PIECE: u64 = 1048576
+
+/// Where read `i` of `PLACES` starts: spread over the whole disk, elsewhere on each run, in whole 4 KiB.
+@overflow(wrap)
+fn place(bytes: u64, i: u64, run: u64) -> u64 {
+    if bytes <= PLACES * PIECE { return i * PIECE }
+    let stride = bytes / PLACES
+    let room = stride - PIECE + 1
+    ((i * stride + (run * 0x9e37_79b9_7f4a_7c15) % room) >> 12) << 12
+}
+
+fn places(bytes: u64) -> u64 { std.num.min((bytes + PIECE - 1) / PIECE, PLACES) }
+
+/// Not a disk of its own, or one that the machine made up.
+fn is_real_disk(name: str) -> bool {
+    for p in ["loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"] { if name.starts_with(p) { return false } }
+    true
+}
+
+/// `.None` if there is no such file or it isn't text.
+fn text_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text
+}
+
+priv fn number_in(path: str) -> u64 needs { std.sys.Fs } {
+    let n: Option<u64> = try std.num.parse_u64((text_in(path) ?? "").trim())
+    n ?? 0
+}
+
+priv fn find_disks() -> Vec<Disk> needs { std.sys.Fs } {
+    let out: Vec<Disk> = []
+    for d in std.sys.Fs.list("/sys/block") catch { std.sys.IoError { .. } => [] } {
+        let bytes = number_in("/sys/block/${d.name}/size") * 512
+        if is_real_disk(d.name) && bytes > 0 { out.push(Disk { name: d.name.clone(), bytes }) }
+    }
+    out
+}
+
+priv fn step_disks(mut w: Work, mut t: Test) -> bool needs { std.os.Libc, skjar.Kernel } {
+    let name = w.disks[w.at].name.clone()
+    let bytes = w.disks[w.at].bytes
+    let n = places(bytes)
+    if w.inner == 0 {
+        // O_RDONLY | O_CLOEXEC
+        w.fd = std.os.Libc.open("/dev/$name", 0x80000, 0) catch { std.os.Errno { .. } => -1 }
+        if w.fd < 0 { if w.bad == 0 { w.first = "$name can't be opened" }; w.bad += 1; w.inner = n }
+    }
+    if w.fd >= 0 {
+        let buf: Vec<u8> = Vec.filled<u8>(PIECE, 0)
+        let from = place(bytes, w.inner, w.run)
+        let want = std.num.min(PIECE, bytes - from)
+        let got = std.os.Libc.pread(w.fd, mut buf, from.to_i64()) catch { std.os.Errno { .. } => -1 }
+        if got < want.to_i64() {
+            if w.bad == 0 { w.first = "$name can't be read at MiB ${from / PIECE}" }
+            w.bad += 1
+        }
+        w.inner += 1
+    }
+    let all: u64 = 0
+    let done = w.inner
+    for i in 0..w.disks.len() { all += places(w.disks[i].bytes); if i < w.at { done += places(w.disks[i].bytes) } }
+    t.total = all.to_i64()
+    t.done = done.to_i64()
+    t.note = if w.bad == 0 { "reading $name" } else { "reading $name, ${w.bad} bad so far" }
+    if w.inner < n { return false }
+    w.close()
+    w.inner = 0
+    w.at += 1
+    if w.at < w.disks.len() { return false }
+    let names: Vec<str> = []
+    for d in w.disks { names.push(d.name.clone()) }
+    if w.bad > 1 { w.first = "${w.bad} bad reads: ${w.first}" }
+    settle(w, mut t, "${std.text.join(names, ", ")}: $all places read")
+    true
+}
+
+priv fn Work.close(mut w: Work) needs { skjar.Kernel } {
+    if w.fd >= 0 { let _ = skjar.Kernel.close(w.fd) catch { std.os.Errno { .. } => 0 } }
+    w.fd = -1
+}
+
+// All of them
+
+fn start(job: Job, run: u64, mut t: Test) -> Work needs { Sys, std.sys.Fs } {
+    let w = Work { job, run }
+    t.status = .Running
+    t.done = 0
+    t.total = 0
+    t.note = ""
+    match job {
+        .Cpu => {
+            let m = CpuMask {}
+            let _ = (try Sys.sched_getaffinity(0, 128, mut m)).is_ok()
+            w.all_cores = m
+            w.cores = m.cores()
+        }
+        .Memory => {
+            let text = text_in("/proc/meminfo") ?? ""
+            // Half of what is free: the rest of the system, and the UI, must go on.
+            w.wanted = std.num.max(meminfo(text, "MemAvailable") / 2 / 4096, 1)
+            w.mib = meminfo(text, "MemTotal") / 1024
+        }
+        .Disks => {
+            w.disks = find_disks()
+            if w.disks.is_empty() { t.status = .Absent; t.note = "no disk found" }
+        }
+        _ => {}
+    }
+    w
+}
+
+/// Does a little more. `true` once the test is over, with the verdict in `t`.
+fn Work.step(mut w: Work, mut t: Test) -> bool needs { Sys, std.sys.Clock, std.os.Libc, skjar.Kernel } {
+    match w.job {
+        .Cpu => step_cpu(mut w, mut t)
+        .Memory => step_memory(mut w, mut t)
+        .Disks => w.disks.is_empty() || step_disks(mut w, mut t)
+        _ => true
+    }
+}
+
+/// Also for a test that was stopped half way.
+fn Work.end(mut w: Work) needs { Sys, skjar.Kernel } {
+    w.close()
+    w.chunks = []
+    if w.job == .Cpu { let _ = (try Sys.sched_setaffinity(0, 128, w.all_cores)).is_ok() }
+}

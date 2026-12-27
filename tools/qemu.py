@@ -14,11 +14,13 @@ Needs qemu-system-x86_64, busybox (static), cpio, zstd and, unless KERNEL and MO
 apt-get on Ubuntu to download a kernel into out/qemu. As many guests run at once as there are CPUs. KERNEL is a vmlinuz; MODULES is its
 lib/modules/VERSION. Runs without KVM. Screenshots stay in out/qemu, one folder for each guest.
 """
-import concurrent.futures, glob, json, os, re, shutil, socket, struct, subprocess, sys, time, zlib
+import concurrent.futures, glob, json, os, re, shutil, socket, struct, subprocess, sys, threading, time, zlib
 
 W, H = 1280, 800
 OUT = os.path.abspath("out/qemu")
-APPS = ["counter", "outputs", "widgets"]
+# The headless apps write to one fixed name.
+HEADLESS = threading.Lock()
+APPS = ["counter", "outputs", "widgets", "hwtest"]
 MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
@@ -42,7 +44,7 @@ PS1= exec setsid sh -c 'exec </dev/ttyS0 >/dev/ttyS0 2>&1; stty -echo; echo gues
 # Runs on the guest's serial line: Ubuntu's busybox has no pgrep.
 PID_OF = r"""#!/bin/sh
 for p in /proc/[0-9]*; do
-  case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *"counter $1 "*) echo ${p#/proc/};; esac
+  case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *"counter $1 "*|*"hwtest $1 "*) echo ${p#/proc/};; esac
 done
 """
 # Typed by name, so that the test needs few keys. `mark` proves the keyboard and the screen work.
@@ -51,6 +53,7 @@ SCRIPTS = {
     "ui": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "brief": "counter --screen /dev/dri/card0 /dev/tty 1 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "hw": "hwtest --screen /dev/dri/card0 /dev/tty > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "bare": "counter --child /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
 }
 
@@ -72,35 +75,52 @@ def kernel():
     return glob.glob(f"{OUT}/kernel/boot/vmlinuz-*")[0], glob.glob(f"{OUT}/kernel/lib/modules/*")[0]
 
 
-def initramfs(modules):
-    root = f"{OUT}/root"
+def new_root(root, apps):
+    """A tree with busybox, the apps with their libraries, and the font."""
     shutil.rmtree(root, ignore_errors=True)
-    for d in ["bin", "mod", "proc", "sys", "dev", "tmp", "t", "skjar"]:
+    for d in ["bin", "proc", "sys", "dev", "tmp", "run", "skjar"]:
         os.makedirs(f"{root}/{d}")
     shutil.copy(shutil.which("busybox"), f"{root}/bin/busybox")
     for name in run(f"{root}/bin/busybox", "--list", capture_output=True, text=True).stdout.split():
         if name != "busybox":
             os.symlink("busybox", f"{root}/bin/{name}")
-    for app in APPS:
+    for app in apps:
         shutil.copy(f"out/{app}", f"{root}/bin/{app}")
         for lib in re.findall(r"(/\S+)", run("ldd", f"out/{app}", capture_output=True, text=True).stdout):
             os.makedirs(root + os.path.dirname(lib), exist_ok=True)
             shutil.copy(lib, root + lib)
     shutil.copytree("skjar/fonts", f"{root}/skjar/fonts")
-    for m in MODS:
-        src = glob.glob(f"{modules}/kernel/drivers/**/{m}.ko*", recursive=True)[0]
-        if src.endswith(".zst"):
-            run("zstd", "-dqf", src, "-o", f"{root}/mod/{m}.ko")
-        else:
-            shutil.copy(src, f"{root}/mod/{m}.ko")
-    for name, text in {**{f"t/{k}": v for k, v in SCRIPTS.items()}, "init": INIT, "bin/pid_of": PID_OF}.items():
+
+
+def write_scripts(root, scripts):
+    for name, text in scripts.items():
         with open(f"{root}/{name}", "w") as f:
             f.write(text)
         os.chmod(f"{root}/{name}", 0o755)
+
+
+def pack(root):
     names = run("find", ".", "-print0", cwd=root, capture_output=True).stdout
-    image = run("cpio", "-o0", "-H", "newc", "--quiet", cwd=root, input=names, capture_output=True).stdout
+    return run("cpio", "-o0", "-H", "newc", "--quiet", cwd=root, input=names, capture_output=True).stdout
+
+
+def unpack_module(src, to):
+    if src.endswith(".zst"):
+        run("zstd", "-dqf", src, "-o", to)
+    else:
+        shutil.copy(src, to)
+
+
+def initramfs(modules):
+    root = f"{OUT}/root"
+    new_root(root, APPS)
+    os.makedirs(f"{root}/mod")
+    os.makedirs(f"{root}/t")
+    for m in MODS:
+        unpack_module(glob.glob(f"{modules}/kernel/drivers/**/{m}.ko*", recursive=True)[0], f"{root}/mod/{m}.ko")
+    write_scripts(root, {**{f"t/{k}": v for k, v in SCRIPTS.items()}, "init": INIT, "bin/pid_of": PID_OF})
     with open(f"{OUT}/initramfs", "wb") as f:
-        f.write(image)
+        f.write(pack(root))
 
 
 def read_png(path):
@@ -145,31 +165,29 @@ def read_ppm(path):
     return w, h, px
 
 
-def render(name, *events, app="counter"):
+def render(name, *events, app="counter", size=(W, H)):
     """What the app draws headless after these events."""
-    run(os.path.abspath(f"out/{app}"), str(W), str(H), *events, capture_output=True)
+    run(os.path.abspath(f"out/{app}"), *map(str, size), *events, capture_output=True)
     os.replace(f"{app}.png", f"{OUT}/{name}.png")
     return read_png(f"{OUT}/{name}.png")
 
 
 class Guest:
-    def __init__(self, vmlinuz, name, devices):
+    def __init__(self, name, boot, devices):
+        """`boot` is what starts it; an entry of `devices` is a device, or a whole option if it starts with "-"."""
         self.dir = f"{OUT}/{name}"
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir)
         self.qemu = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "max", "-m", "512",
-            "-kernel", vmlinuz, "-initrd", f"{OUT}/initramfs",
-            "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1", "-no-reboot", "-nic", "none",
-            "-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}", "-display", "none",
+            "qemu-system-x86_64", "-cpu", "max", "-no-reboot", "-nic", "none", "-display", "none",
             "-serial", f"unix:{self.dir}/serial,server=on,wait=off", "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
-            *[a for d in devices for a in ("-device", d)]])
+            *boot, *[a for d in devices for a in (d.split(" ", 1) if d[0] == "-" else ("-device", d))]])
         self.serial, self.qmp = self.dial("serial"), self.dial("qmp").makefile("rw")
         self.qmp.readline()
         self.ask("qmp_capabilities")
         self.count = 0
         # Anything sent before the guest opens its serial line is lost.
-        self.read(r"guest ready\r?\n", 60)
+        self.read(r"guest ready\r?\n", 120)
 
     def dial(self, name):
         for _ in range(100):
@@ -254,8 +272,8 @@ class Guest:
 class Lane:
     """One guest and the checks made in it."""
 
-    def __init__(self, vmlinuz, frames, name, devices):
-        self.g, self.frames, self.name = Guest(vmlinuz, name, devices), frames, name
+    def __init__(self, guest, frames, name):
+        self.g, self.frames, self.name = guest, frames, name
         self.log, self.failed = [], 0
 
     def say(self, text):
@@ -280,7 +298,7 @@ class Lane:
     def kill(self, sig, role):
         """`role` is --screen for the parent or --child for the UI."""
         got = self.g.sh(f"p=$(pid_of {role}); echo pid $p; kill -{sig} $p")
-        if not re.fullmatch(r"pid \d+\n", got):
+        if not re.fullmatch(r"\s*pid \d+\n", got):
             raise RuntimeError(f"kill -{sig} {role}: {got!r}")
 
     def logs(self, what, line):
@@ -301,7 +319,8 @@ class Lane:
             else:
                 def cut(px, inside):
                     x, y = cursor
-                    rows = [px[r * W * 3:(r + 1) * W * 3] for r in range(H)]
+                    w, h = want[:2]
+                    rows = [px[r * w * 3:(r + 1) * w * 3] for r in range(h)]
                     if inside:
                         return [r[x * 3:(x + 12) * 3] for r in rows[y:y + 19]]
                     return rows[:y] + [r[:x * 3] + r[(x + 12) * 3:] for r in rows[y:y + 19]] + rows[y + 19:]
@@ -502,6 +521,10 @@ def switch(t):
     for i in range(1, 21):
         # By Ctrl-Alt-Fn, which the UI must see to itself, and by another program.
         go(2, i % 2 == 1)
+        if i == 3:
+            # From here on QEMU types on this one. The UI must open it, but only once it is back.
+            t.g.ask("device_add", driver="virtio-keyboard-pci", id="late")
+            t.g.until("cat /proc/bus/input/devices", "Virtio Keyboard", 20)
         if i in (1, 10, 20):
             typed, now = t.g.console("tty2")
             t.check(f"trip {i}: the other console shows its text and takes typing", typed and now == other)
@@ -511,7 +534,7 @@ def switch(t):
         t.g.press("ret")
         got = t.g.until("tail -n 1 /tmp/log", f"n {i},", 10)
         good = good and f"n {i}, dim false" in got
-    t.check("20 trips: after each, one Enter counts once and those typed elsewhere never", good)
+    t.check("20 trips, a keyboard plugged in during one: after each, one Enter counts once and those typed elsewhere never", good)
     t.sees("the screen agrees", t.frames["twenty"])
     go(2, True)
     t.kill("KILL", "--child")
@@ -522,16 +545,137 @@ def switch(t):
     t.back("after SIGKILL while away")
 
 
+def hw_state(t, what, want, limit=60):
+    """Waits until the backend's file says all of `want`, and returns it."""
+    end = time.time() + limit
+    while True:
+        got = t.g.sh("cat /run/hwtest-*/state")
+        if all(w in got for w in want):
+            t.check(what, True)
+            return got
+        if time.time() > end:
+            t.check(f"{what}: {got!r}", False)
+            return got
+        time.sleep(0.3)
+
+
+def hw_agrees(t, what, state, *events, cursor=None, size=(W, H)):
+    """The screen is the headless render of the backend's report after these events."""
+    path = f"{t.g.dir}/state"
+    with open(path, "w", newline="") as f:
+        f.write(state)
+    with HEADLESS:
+        want = render(f"hwtest-{t.name}", path, *events, app="hwtest", size=size)
+    t.sees(what, want, cursor)
+
+
+def hwtest(t):
+    def pid(role):
+        return t.g.sh(f"pid_of {role}").strip()
+
+    t.g.sh("rm -f /tmp/log")
+    t.g.type("sh /t/hw\n")
+    t.g.until("cat /tmp/log 2>&1", "running", 60)
+    # There is nothing to press before the backend's first report.
+    hw_agrees(t, "the list of tests is up", hw_state(t, "the backend is up", ["keyboard new"]))
+    for _ in range(3):
+        t.g.press("shift", "tab")
+    t.g.press("ret")
+    hw_state(t, "one key press starts the queue", ["cpu running", "memory queued", "disks queued"])
+    backend = pid("--backend")
+    t.kill("KILL", "--child")
+    t.g.until("grep -c running /tmp/log", "2", 30)
+    t.check("SIGKILL to the UI: a new one comes up, and the backend is still the same process",
+            backend != "" and pid("--backend") == backend and "signal(9), console restored: true" in t.g.sh("cat /tmp/log"))
+    hw_state(t, "the processor test went on and passed", ["cpu passed"])
+    hw_state(t, "so did the queue", ["memory passed", "disks failed"])
+    # The guest itself stops the backend in the middle: memory takes only a second or two.
+    t.g.sh("((until grep -q 'memory running' /run/hwtest-*/state; do sleep 0.05; done; kill -STOP $(pid_of --backend)) > /dev/null 2>&1 &)")
+    for _ in range(3):
+        t.g.press("shift", "tab")
+    t.g.press("ret")
+    hw_state(t, "the queue starts again", ["memory running"])
+    time.sleep(3)
+    one = t.g.shot("silent")
+    time.sleep(1.5)
+    t.check("a backend that hangs: the UI counts the seconds of silence", t.g.shot("silent-more") != one)
+    t.kill("KILL", "--backend")
+    hw_state(t, "SIGKILL to the backend: a new one marks that test and goes on with the next", ["cpu passed", "memory died", "disks"])
+    got = hw_state(t, "the disk with one bad sector is found, by name and place", ["disks failed", "vdb can't be read at MiB 146"])
+    hw_agrees(t, "the screen shows the new backend's report, with the focus kept", got, *["backtab"] * 3)
+    # Plugged in while the UI runs.
+    t.g.ask("device_add", driver="virtio-tablet-pci", id="late")
+    t.g.until("cat /proc/bus/input/devices", "Tablet", 20)
+    time.sleep(1)
+    go = lambda row: (1236, 91 + 60 * row)
+    click(t, go(1))
+    hw_state(t, "a tablet plugged in later works: memory runs again", ["memory running"])
+    got = hw_state(t, "memory passes", ["memory passed"])
+    click(t, go(3))
+    for colour in [b"\xff\0\0", b"\0\xff\0", b"\0\0\xff", b"\xff\xff\xff", b"\0\0\0"]:
+        t.sees(f"the whole screen is #{colour.hex()}", (W, H, colour * (W * H)), go(3))
+        click(t, go(3))
+    click(t, (80, 78))
+    hw_state(t, "display: the answer arrives", ["display passed"])
+    click(t, go(4))
+    for i in range(24):
+        click(t, (110 + 211 * (i % 6), 90 + 180 * (i // 6)))
+    hw_state(t, "pointer: every tile can be reached", ["pointer passed"])
+    click(t, go(5))
+    for c in "qwertyuiopasdfghjklzxcvbn":
+        t.g.press(c)
+    t.g.press("shift", "m")
+    got = hw_state(t, "keyboard: every letter", ["keyboard passed"])
+    t.g.ask("device_add", driver="virtio-keyboard-pci", id="pulled")
+    t.g.until("cat /proc/bus/input/devices", "Virtio Keyboard", 20)
+    time.sleep(1)
+    t.g.send(("key", {"down": True, "key": {"type": "qcode", "data": "shift"}}))
+    t.g.ask("device_del", id="pulled")
+    t.g.until("grep -q 'Virtio Keyboard' /proc/bus/input/devices || echo pulled", "pulled", 20)
+    # From "Run automatic tests" forward to the last test's button. With Shift stuck this would go backward.
+    for _ in range(8):
+        t.g.press("tab")
+    t.g.press("ret")
+    t.g.press("q")
+    t.g.press("tab")
+    t.g.press("ret")
+    got = hw_state(t, "a keyboard pulled out with Shift down leaves no Shift behind", ["keyboard failed", "missing abcdefghijklmnoprstuvwxyz"])
+    hw_agrees(t, "the screen agrees at the end", got, cursor=go(5))
+    click(t, (1240, 455))
+    t.ended(0)
+    t.back("after Finish")
+    log = t.g.sh("cat /tmp/log")
+    t.check("the report is printed", "Disks           FAILED: vdb can't be read" in log and "Keyboard        FAILED: missing" in log)
+    left = "pid_of --backend; pid_of --keep; pid_of --child; ls -d /run/hwtest-*"
+    t.check("nothing is left behind", not re.search(r"^(\d|/run)", t.g.sh(left), re.M))
+    t.g.sh("rm -f /tmp/log")
+    t.g.type("sh /t/hw\n")
+    t.g.until("cat /tmp/log 2>&1", "running", 60)
+    t.kill("KILL", "--screen")
+    time.sleep(1)
+    t.check("SIGKILL to the first process: the backend ends too", pid("--backend") + pid("--keep") == "")
+
+
 LANES = {
     killed: [], told: [], stuck: [], unsupervised: [], keys: [], switch: [],
     mouse: ["virtio-mouse-pci"], tablet: ["virtio-tablet-pci"], touch: ["virtio-multitouch-pci"],
+    hwtest: ["-drive driver=null-co,read-zeroes=on,size=64M,if=none,id=good", "virtio-blk-pci,drive=good",
+             "-drive driver=blkdebug,image.driver=null-co,image.read-zeroes=on,image.size=256M,inject-error.0.event=none,"
+             "inject-error.0.iotype=read,inject-error.0.errno=5,inject-error.0.sector=300000,if=none,id=bad", "virtio-blk-pci,drive=bad"],
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
+def direct(vmlinuz):
+    """Starts the kernel without firmware or boot loader."""
+    return ["-machine", "pc,accel=tcg", "-m", "512", "-kernel", vmlinuz, "-initrd", f"{OUT}/initramfs",
+            "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1",
+            "-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}"]
+
+
 def lane(vmlinuz, frames, checks):
-    t = Lane(vmlinuz, frames, checks.__name__, LANES[checks])
+    t = Lane(Guest(checks.__name__, direct(vmlinuz), LANES[checks]), frames, checks.__name__)
     try:
         t.boot()
         checks(t)
@@ -558,7 +702,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f is not switch)
+    lanes.sort(key=lambda f: f not in (switch, hwtest))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

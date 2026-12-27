@@ -1,0 +1,171 @@
+/// What the backend knows and the UI shows, and the text that carries it between them. Pure.
+///
+/// Backend to UI, and in the state file: a line `machine TEXT`, a line `KEY STATUS DONE TOTAL NOTE` for
+/// each test, and a line with one dot. UI to backend: `run KEY`, `all`, `stop`, or `said KEY yes|no NOTE`.
+namespace hwtest
+
+@derive(Copy, Eq, Show) enum Job { Cpu, Memory, Disks, Display, Pointer, Keyboard }
+
+const JOBS: [Job; 6] = [.Cpu, .Memory, .Disks, .Display, .Pointer, .Keyboard]
+
+fn Job.key(j: Job) -> str {
+    match j { .Cpu => "cpu", .Memory => "memory", .Disks => "disks", .Display => "display", .Pointer => "pointer", .Keyboard => "keyboard" }
+}
+
+fn Job.name(j: Job) -> str {
+    match j { .Cpu => "Processor", .Memory => "Memory", .Disks => "Disks", .Display => "Display", .Pointer => "Touch or mouse", .Keyboard => "Keyboard" }
+}
+
+/// Whether the backend can do it without anyone looking or pressing.
+fn Job.is_alone(j: Job) -> bool { j == .Cpu || j == .Memory || j == .Disks }
+
+fn job_of(key: str) -> Option<Job> {
+    for j in JOBS { if j.key() == key { return .Some(j) } }
+    .None
+}
+
+/// `Died`: the backend ended while this test ran. `Absent`: nothing here to test.
+@derive(Copy, Eq, Show) enum Status { New, Queued, Running, Passed, Failed, Stopped, Died, Absent }
+
+const STATUSES: [Status; 8] = [.New, .Queued, .Running, .Passed, .Failed, .Stopped, .Died, .Absent]
+
+fn Status.word(s: Status) -> str {
+    match s {
+        .New => "new", .Queued => "queued", .Running => "running", .Passed => "passed"
+        .Failed => "failed", .Stopped => "stopped", .Died => "died", .Absent => "absent"
+    }
+}
+
+fn Status.label(s: Status) -> str {
+    match s {
+        .New => "not run", .Queued => "waiting", .Running => "running", .Passed => "passed"
+        .Failed => "FAILED", .Stopped => "stopped", .Died => "CRASHED", .Absent => "nothing to test"
+    }
+}
+
+@derive(Eq, Show) struct Test { job: Job, status: Status = .New, done: i64 = 0, total: i64 = 0, note: str = "" }
+
+/// Always one test for each of `JOBS`, in that order.
+@derive(Eq, Show) struct Report { machine: str, tests: Vec<Test> }
+
+fn Report.new(machine: str) -> Report {
+    let tests: Vec<Test> = []
+    for j in JOBS { tests.push(Test { job: j }) }
+    Report { machine: one_line(machine), tests: move tests }
+}
+
+fn Report.at(r: Report, j: Job) -> u64 {
+    for i in 0..r.tests.len() { if r.tests[i].job == j { return i } }
+    0
+}
+
+fn Report.running(r: Report) -> Option<Job> {
+    for t in r.tests { if t.status == .Running { return .Some(t.job) } }
+    .None
+}
+
+fn Report.next(r: Report) -> Option<Job> {
+    for t in r.tests { if t.status == .Queued { return .Some(t.job) } }
+    .None
+}
+
+/// Does what one line from the UI asks. Anything it doesn't know is ignored.
+fn Report.order(mut r: Report, line: str) {
+    let words = line.split(" ")
+    match words[0] {
+        "all" => for i in 0..r.tests.len() {
+            if r.tests[i].job.is_alone() && r.tests[i].status != .Running { r.tests[i].status = .Queued; r.tests[i].note = "" }
+        }
+        "stop" => for i in 0..r.tests.len() {
+            if r.tests[i].status == .Running { r.tests[i].status = .Stopped; r.tests[i].note = "" }
+            if r.tests[i].status == .Queued { r.tests[i].status = .New }
+        }
+        "run" => {
+            if words.len() != 2 { return }
+            let .Some(j) = job_of(words[1]) else { return }
+            let i = r.at(j)
+            if j.is_alone() && r.tests[i].status != .Running { r.tests[i].status = .Queued; r.tests[i].note = "" }
+        }
+        "said" => {
+            if words.len() < 3 { return }
+            let .Some(j) = job_of(words[1]) else { return }
+            if j.is_alone() || (words[2] != "yes" && words[2] != "no") { return }
+            let i = r.at(j)
+            r.tests[i].status = if words[2] == "yes" { .Passed } else { .Failed }
+            r.tests[i].note = std.text.join(words.slice(3, words.len()), " ")
+        }
+        _ => {}
+    }
+}
+
+/// After a crash of the backend: the test it was at doesn't start again by itself, the queue goes on.
+fn Report.recover(mut r: Report) {
+    for i in 0..r.tests.len() {
+        if r.tests[i].status == .Running { r.tests[i].status = .Died; r.tests[i].note = "the backend ended during this test" }
+    }
+}
+
+priv fn one_line(s: str) -> str { s.replace("\n", " ").replace("\r", " ").trim() }
+
+fn Report.encode(r: Report) -> str {
+    let out = "machine ${r.machine}\n"
+    for t in r.tests { out.push("${t.job.key()} ${t.status.word()} ${t.done} ${t.total} ${one_line(t.note)}\n") }
+    out.push(".\n")
+    out
+}
+
+/// `.None` unless it is one whole report.
+fn decode(text: str) -> Option<Report> {
+    let lines = text.lines()
+    if lines.len() != JOBS.len() + 2 || lines[lines.len() - 1] != "." { return .None }
+    let machine: Option<str> = try lines[0].strip_prefix("machine ")
+    let r = Report.new(machine?)
+    for i in 0..JOBS.len() {
+        let w = lines[i + 1].split(" ")
+        if w.len() < 5 || w[0] != JOBS[i].key() { return .None }
+        let status: Option<Status> = .None
+        for s in STATUSES { if s.word() == w[1] { status = .Some(s) } }
+        let done: Option<i64> = try std.num.parse_i64(w[2])
+        let total: Option<i64> = try std.num.parse_i64(w[3])
+        r.tests[i] = Test { job: JOBS[i], status: status?, done: done?, total: total?, note: std.text.join(w.slice(4, w.len()), " ") }
+    }
+    .Some(move r)
+}
+
+/// Collects bytes and cuts them into messages that end in `end`.
+struct Inbox { priv held: Vec<u8> }
+
+fn Inbox.new() -> Inbox { Inbox { held: [] } }
+
+/// More than any message needs. Past it the sender isn't one of ours.
+const HELD: u64 = 65536
+
+/// Returns the whole messages, without `end`, or `.None` if this can't be right.
+fn Inbox.feed(mut b: Inbox, more: [u8], end: str) -> Option<Vec<str>> {
+    if b.held.len() + more.len() > HELD { return .None }
+    b.held.append_copy(more.to_vec())
+    let mark = std.bytes.of_str(end)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at + mark.len() <= b.held.len() {
+        if b.held[at..at + mark.len()] != mark[0..mark.len()] { at += 1; continue }
+        let s: Option<str> = try std.text.from_utf8(b.held.slice(from, at))
+        out.push(s?)
+        at += mark.len()
+        from = at
+    }
+    b.held = b.held[from..b.held.len()].to_vec()
+    .Some(move out)
+}
+
+/// The report for people, printed on the console at the end.
+fn Report.lines(r: Report) -> Vec<str> {
+    let out: Vec<str> = [r.machine.clone()]
+    for t in r.tests {
+        let name = t.job.name()
+        while name.len() < 16 { name.push(" ") }
+        out.push(if t.note.is_empty() { "$name${t.status.label()}" } else { "$name${t.status.label()}: ${t.note}" })
+    }
+    out
+}

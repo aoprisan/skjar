@@ -1,0 +1,152 @@
+namespace hwtest
+
+test "a report survives its trip as text; anything cut or changed is refused" {
+    let r = Report.new("Some CPU, 4 cores")
+    r.tests[1] = Test { job: .Memory, status: .Failed, done: 3, total: 9, note: "two  spaces\nand a line" }
+    let text = r.encode()
+    let .Some(back) = decode(text) else { assert false; return }
+    assert back.tests[1].note == "two  spaces and a line"
+    assert back.encode() == text
+    for n in 0..text.len() - 1 { assert decode(text[0..n]) is .None }
+    assert decode(text.replace("failed", "fine")) is .None
+    assert decode(text.replace("memory", "cpu")) is .None
+}
+
+test "messages come out whole, however the bytes arrive" {
+    let r = Report.new("x")
+    r.order("said display no a. b.")
+    let one = r.encode()
+    let both = "$one$one"
+    verify.property(seed: 9, trials: 100) { mut t =>
+        let box = Inbox.new()
+        let got: Vec<str> = []
+        let at: u64 = 0
+        let raw = std.bytes.of_str(both)
+        while at < raw.len() {
+            let n = std.num.min(t.uint_span(1, 60), raw.len() - at)
+            got.append_cloned(box.feed(raw[at..at + n], "\n.\n") ?? { return false })
+            at += n
+        }
+        got.len() == 2 && "${got[1]}\n.\n" == one && got[0] == got[1]
+    }
+    let box = Inbox.new()
+    assert box.feed(Vec.filled<u8>(HELD + 1, 65), "\n") is .None
+}
+
+test "orders: a queue in order, stop, and what a person said" {
+    let r = Report.new("x")
+    r.order("run disks")
+    r.order("run cpu")
+    assert r.next() == .Some(.Cpu)
+    r.tests[0].status = .Running
+    r.order("run cpu")
+    assert r.tests[0].status == .Running
+    r.order("stop")
+    assert r.tests[0].status == .Stopped
+    assert r.next() is .None
+    r.order("said keyboard no missing q")
+    assert r.tests[5].status == .Failed && r.tests[5].note == "missing q"
+    // A UI can't pass a test that the backend does, nor start one that needs a person.
+    let before = r.encode()
+    for junk in ["said cpu yes", "said display maybe", "said display", "run display", "run", "run nothing", "", "x y"] { r.order(junk) }
+    assert r.encode() == before
+}
+
+test "after a crash the test that ran is marked and the rest goes on" {
+    let r = Report.new("x")
+    r.order("all")
+    r.tests[0].status = .Running
+    r.recover()
+    assert r.tests[0].status == .Died
+    assert r.next() == .Some(.Memory)
+}
+
+test "processor: this one gets the known answers; a changed input doesn't" {
+    let input = hash_input()
+    assert core_is_right(input)
+    input[9] = input[9] ^ 1
+    assert !core_is_right(input)
+}
+
+test "memory: one flipped bit is one wrong word, and a repeated block is all wrong" {
+    let c = Vec.filled<u64>(1000, 0)
+    write_chunk(mut c, 5000, 0)
+    assert wrong_words(c, 5000, 0) == 0
+    c[77] = c[77] ^ (1u64 << 40)
+    assert wrong_words(c, 5000, 0) == 1
+    assert wrong_words(c, 6000, 0) == 1000
+    assert wrong_words(c, 5000, std.u64.MAX) == 1000
+}
+
+test "disks: every place is inside the disk, in order, aligned, and moves between runs" {
+    for bytes in [512u64, 1048576, 268435456, 268435968, 300000000, 2000398934016] {
+        for run in 1u64..20 {
+            let last: u64 = 0
+            for i in 0..places(bytes) {
+                let p = place(bytes, i, run)
+                assert p < bytes && p % 4096 == 0 && (i == 0 || p > last)
+                if bytes > PLACES * PIECE { assert p + PIECE <= bytes }
+                last = p
+            }
+        }
+    }
+    assert place(2000398934016, 5, 1) != place(2000398934016, 5, 2)
+    assert is_real_disk("sda") && is_real_disk("nvme0n1") && !is_real_disk("loop3") && !is_real_disk("sr0")
+}
+
+test "cores: a mask names its cores" {
+    let m = CpuMask {}
+    m.bits[0] = 5
+    m.bits[1] = 1
+    assert m.cores() == [0u64, 2, 64]
+    for c in m.cores() { assert CpuMask.one(c).cores() == [c] }
+}
+
+test "meminfo: the number of the named line" {
+    assert meminfo("MemTotal:       16307580 kB\nMemAvailable:   1000 kB\n", "MemAvailable") == 1000
+    assert meminfo("", "MemTotal") == 0
+}
+
+test "pages: colours, tiles and letters each end in one order" {
+    let s = State {}
+    update(mut s, .Open { job: .Display })
+    for _ in 0..5 { assert s.take(.Down { x: 1, y: 1 }); assert s.take(.Up { x: 1, y: 1 }) }
+    assert s.page == .Judge
+    update(mut s, .Answer { good: false })
+    assert s.page == .Main && s.orders == ["said display no someone saw a fault"]
+    s.orders = []
+    update(mut s, .Open { job: .Pointer })
+    for i in 0..COLS * ROWS { assert s.orders.is_empty(); update(mut s, .Hit { at: i }) }
+    assert s.orders.len() == 1 && s.page == .Main
+    s.orders = []
+    update(mut s, .Open { job: .Keyboard })
+    for c in "ABCdefghijklmnopqrstuvwxy".chars() { assert s.take(.Char { c, again: false }) }
+    assert !s.take(.Char { c: 32, again: false }) && s.letters == "z"
+    update(mut s, .GiveUp)
+    assert s.orders == ["said keyboard no missing z"]
+    update(mut s, .Open { job: .Keyboard })
+    assert s.take(.Escape) && s.page == .Main
+}
+
+test "every page fits 640x480, with each button whole and none on top of another" {
+    provide { std.sys.SystemFs } {
+        let r = Report.new("Some Processor With A Long Name @ 3.00GHz, 16 cores, 64000 MiB")
+        r.tests[1] = Test { job: .Memory, status: .Running, done: 1, total: 3, note: "31000 MiB, pass 2 of 3" }
+        let main = State { report: .Some(move r) }
+        let u = new_ui(640, 480) catch { Fault { .. } => { assert false; return } }
+        for page in [Page.Main, .Colour { at: 4 }, .Judge, .Tiles, .Letters] {
+            main.page = page
+            main.hit = Vec.filled<bool>(COLS * ROWS, false)
+            main.letters = LETTERS
+            let _ = show(mut u, main)
+            let seen: Vec<skjar.IRect> = []
+            for key in ["all", "stop", "end", "cpu-go", "keyboard-go", "yes", "no", "give-up", "tile0", "tile23"] {
+                let .Some(b) = u.rect_of(key) else { continue }
+                assert b.w > 20 && b.h > 20 && b.clip(u.surface.bounds()) == b
+                for o in seen { assert b.clip(o).is_empty() }
+                seen.push(b)
+            }
+            assert seen.is_empty() == (page == .Colour { at: 4 })
+        }
+    }
+}

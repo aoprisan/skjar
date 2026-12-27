@@ -5,7 +5,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 ## Blood
 
 - Pinned to **0.0.25**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.25/share/skill/std.sig`.
-- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all four apps too: `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen` or `host`, also run `python3 tools/qemu.py` (a minute; name lanes to run only those).
+- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all five apps too: `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen` or `host`, also run `python3 tools/qemu.py` (a minute; name lanes to run only those).
 - Don't raise the toolchain pin unless asked.
 
 ## Map
@@ -17,7 +17,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/drm.blood` | List outputs, set the mode, two dumb buffers, page flips |
 | `skjar/input.blood` | Raw input records to `Event`s: mouse, tablet, touch, US keys. Pure |
 | `skjar/evdev.blood` | Finds, opens and reads `/dev/input/event*` |
-| `skjar/screen.blood` | The event loop: display, devices and console switches in one `wait` |
+| `skjar/screen.blood` | The event loop: display, devices, hotplug, console switches and one descriptor of the program in one `wait` |
 | `skjar/cursor.blood` | Mouse cursor, drawn for the copy-out only |
 | `skjar/surface.blood` | Shadow surface, clip, fills, blending |
 | `skjar/font.blood` | fbui's `.fbf` bitmap fonts |
@@ -27,8 +27,14 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, spell events for headless runs |
 | `skjar/ui.blood` | Diff, damage, focus, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
+| `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
+| `apps/hwtest/work.blood` | The processor, memory and disk tests, in slices of about 20 ms |
+| `apps/hwtest/backend.blood` | The test process: queue, socket, and the report file it recovers from |
+| `apps/hwtest/ui.blood` | The pages. Pure |
+| `apps/hwtest/main.blood` | Which process does what, and the UI's loop |
+| `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
-| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, kills the UI, compares screens |
+| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, kills the UI and the hardware test's backend, compares screens |
 
 ## Rules that aren't obvious
 
@@ -44,3 +50,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 10. **No input device stays open while another console shows.** evdev would deliver what is typed there, passwords included.
 11. **A golden that differs** leaves the new picture in `out/golden`. Look at it, and copy it to `docs/golden` only if the change was meant.
 12. **A node draws only inside its own rect**, and the same way whatever part is asked for. New widget state that changes pixels must call `touch`.
+13. **The hardware test never writes to a disk.** Open block devices read-only.
+14. After a change to `apps/hwtest`, run `python3 tools/qemu.py hwtest`, and after one to `tools/iso.py`, build the ISO and run its `test`.

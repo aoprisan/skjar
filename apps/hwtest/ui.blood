@@ -1,0 +1,153 @@
+/// What the person sees and does. Pure: orders for the backend collect in `State.orders`.
+namespace hwtest
+
+@derive(Eq) enum Msg { Order { text: str }, Open { job: Job }, Answer { good: bool }, Hit { at: u64 }, GiveUp, End }
+
+@derive(Copy, Eq, Show) enum Page {
+    Main
+    /// The colour of this number fills the screen.
+    Colour { at: u64 }
+    Judge
+    Tiles
+    Letters
+}
+
+const COLOURS: [u32; 5] = [0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0x000000]
+const COLS: u64 = 6
+const ROWS: u64 = 4
+const LETTERS: str = "abcdefghijklmnopqrstuvwxyz"
+
+@derive(Eq) struct State {
+    report: Option<Report> = .None
+    /// Seconds since the backend last said something it should have said.
+    silent: u64 = 0
+    page: Page = .Main
+    hit: Vec<bool> = [], letters: str = ""
+    orders: Vec<str> = [], ending: bool = false
+}
+
+fn State.say(mut s: State, job: Job, good: bool, note: str) {
+    s.orders.push("said ${job.key()} ${if good { "yes" } else { "no" }} $note")
+    s.page = .Main
+}
+
+fn State.left(s: State) -> u64 { let n: u64 = 0; for h in s.hit { if !h { n += 1 } }; n }
+
+fn update(mut s: State, m: Msg) {
+    match m {
+        .Order { text } => s.orders.push(text.clone())
+        .End => s.ending = true
+        .Open { job } => match job {
+            .Display => s.page = .Colour { at: 0 }
+            .Pointer => { s.page = .Tiles; s.hit = Vec.filled<bool>(COLS * ROWS, false) }
+            .Keyboard => { s.page = .Letters; s.letters = LETTERS }
+            _ => s.orders.push("run ${job.key()}")
+        }
+        .Answer { good } => s.say(.Display, good, if good { "five even colours" } else { "someone saw a fault" })
+        .Hit { at } => {
+            if at < s.hit.len() { s.hit[at] = true }
+            if s.left() == 0 { s.say(.Pointer, true, "all ${COLS * ROWS} tiles reached") }
+        }
+        .GiveUp => match s.page {
+            .Tiles => s.say(.Pointer, false, "${s.left()} of ${COLS * ROWS} tiles not reached")
+            .Letters => s.say(.Keyboard, false, "missing ${s.letters}")
+            _ => s.page = .Main
+        }
+    }
+}
+
+/// Events that mean something to the page as a whole. `true` if this was one.
+fn State.take(mut s: State, e: skjar.Event) -> bool {
+    if e == .Escape { s.page = .Main; return true }
+    match s.page {
+        .Colour { at } => {
+            let next = match e { .Up { .. } => true, .Activate => true, .Char { again, .. } => !again, _ => false }
+            if next { s.page = if at + 1 < COLOURS.len() { .Colour { at: at + 1 } } else { .Judge } }
+            true
+        }
+        .Letters => {
+            let .Char { c, .. } = e else { return false }
+            // Without regard to Shift or Caps Lock.
+            let small = if c >= 65 && c <= 90 { c + 32 } else { c }
+            if small < 97 || small > 122 { return false }
+            let rest = ""
+            for l in s.letters.chars() { if l != small { rest.push_char(l) } }
+            s.letters = rest
+            if s.letters.is_empty() { s.say(.Keyboard, true, "all 26 letters") }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn shade(s: Status) -> u32 {
+    match s { .Passed => 0x1f3d2e, .Failed => 0x53242b, .Died => 0x53242b, .Running => 0x24375a, _ => 0x222733 }
+}
+
+fn draw(s: State, mut v: skjar.View<Msg>) {
+    match s.page {
+        .Main => draw_main(s, mut v)
+        .Colour { at } => v.col("colour", skjar.Box { bg: .Some(COLOURS[at]) }) { _ => }
+        .Judge => v.col("judge", skjar.Box { pad: 24, gap: 16 }) { mut v =>
+            v.label("ask", "Red, green, blue, white, black: was each one even, without stuck dots or stripes?")
+            v.row("answers", skjar.Box { gap: 12 }) { mut v =>
+                v.button("yes", "Yes, all even", .Answer { good: true })
+                v.button("no", "No", .Answer { good: false })
+            }
+        }
+        .Tiles => v.col("tiles", skjar.Box { pad: 12, gap: 8 }) { mut v =>
+            for y in 0..ROWS { draw_tiles(s, y, mut v) }
+            v.row("foot", skjar.Box { w: .Fill, gap: 12 }) { mut v =>
+                v.label("left", "Tap or click each tile. ${s.left()} left.")
+                v.row("space", skjar.Box { w: .Fill }) { _ => }
+                v.button("give-up", "Can't reach the rest", .GiveUp)
+            }
+        }
+        .Letters => v.col("letters", skjar.Box { pad: 24, gap: 16 }) { mut v =>
+            v.label("ask", "Press each of these letters:")
+            v.label("rest", s.letters)
+            v.row("foot", skjar.Box { w: .Fill }) { mut v => v.button("give-up", "The rest don't work", .GiveUp) }
+        }
+    }
+}
+
+priv fn draw_tiles(s: State, y: u64, mut v: skjar.View<Msg>) {
+    v.row("row$y", skjar.Box { w: .Fill, h: .Fill, gap: 8 }) { mut v =>
+        for i in y * COLS..(y + 1) * COLS {
+            if s.hit[i] { v.row("gone$i", skjar.Box { w: .Fill, h: .Fill, radius: 8, bg: .Some(0x1f3d2e) }) { _ => } }
+            else { v.tile("tile$i", .Fill, .Fill, "", .Hit { at: i }) }
+        }
+    }
+}
+
+priv fn draw_main(s: State, mut v: skjar.View<Msg>) {
+    v.col("main", skjar.Box { pad: 12, gap: 6 }) { mut v =>
+        let news = if s.report is .None { "Waiting for the test program..." }
+            else if s.silent > 0 { "No answer from the test program for ${s.silent} s" }
+            else { "Hardware test" }
+        v.label("title", news)
+        let .Some(r) = s.report else { return }
+        v.label("machine", r.machine)
+        for t in r.tests { draw_test(t, mut v) }
+        v.row("foot", skjar.Box { w: .Fill, gap: 12, pad: 4 }) { mut v =>
+            v.button("all", "Run automatic tests", .Order { text: "all" })
+            v.button("stop", "Stop", .Order { text: "stop" })
+            v.row("space", skjar.Box { w: .Fill }) { _ => }
+            v.button("end", "Finish", .End)
+        }
+    }
+}
+
+priv fn draw_test(t: Test, mut v: skjar.View<Msg>) {
+    let key = t.job.key()
+    v.row(key, skjar.Box { w: .Fill, h: .Px { n: 54 }, pad: 5, gap: 12, radius: 10, bg: .Some(shade(t.status)) }) { mut v =>
+        v.col("$key-text", skjar.Box { w: .Fill, gap: 2 }) { mut v =>
+            v.label("$key-name", "${t.job.name()}: ${t.status.label()}")
+            v.label("$key-note", t.note)
+        }
+        if t.status == .Running { v.progress("$key-bar", .Px { n: 160 }, t.done, t.total) }
+        if t.status != .Running && t.status != .Queued {
+            v.button("$key-go", if t.status == .New { "Start" } else { "Again" }, .Open { job: t.job })
+        }
+    }
+}

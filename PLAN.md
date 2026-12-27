@@ -43,7 +43,6 @@ Ran in QEMU 8.2 on the same kernel as Phase 1, with `virtio-mouse-pci`, `virtio-
 
 Limits:
 
-- Devices are found at the start and after each console switch. One plugged in later waits for the next switch.
 - Touchpads don't move the pointer; their buttons click. Mice have no acceleration, and there is no right button. The wheel came with Phase 3.
 - One finger at a time. The single-touch panel path is only tested headless.
 - US keymap only. Caps Lock starts off whatever its light says, and the number pad sends only Enter.
@@ -65,9 +64,37 @@ Limits:
 - An input has no selection, clipboard or undo, and holds one line.
 - The program writes its own event loop, around `Screen.next`: over types it doesn't know, the borrow checker refuses one in the library.
 
-## Phase 4: a real use
+## Phase 4: the hardware test. Done in QEMU, not yet on hardware
 
-The hardware-test ISO: a test backend and a skjar UI as separate processes. The supervisor from Phase 0 already splits UI from console, so add the backend as a third process that a UI crash doesn't touch.
+`apps/hwtest` tests processor, memory, disks, display, pointer and keyboard. `tools/iso.py` packs it into a bootable `out/hwtest.iso` of 34 MiB.
+
+Four processes, so that one crash costs little. The first owns the console and starts the others; the UI draws; the backend tests and keeps the results; a keeper restarts the backend. UI and backend speak lines of text over a Unix socket, and the backend also writes its report to a file, which a restarted backend reads.
+
+Ran in QEMU 8.2, in the `hwtest` lane of `tools/qemu.py`, on virtio-gpu:
+
+- SIGKILL to the UI during a test: a new UI shows up, the backend is the same process, and the test goes on.
+- SIGKILL to the backend during the memory test: a new one marks that test as crashed and goes on with the next. A backend that hangs shows as silence, in seconds.
+- A disk with one unreadable sector is reported with its name and place; a good one beside it isn't.
+- All pages work by mouse and keyboard. At the end the console is back and nothing is left running, also after SIGKILL to the first process.
+
+`python3 tools/iso.py test` boots the ISO in QEMU by BIOS from a CD and by UEFI from a USB stick, on the firmware's own picture (`simpledrm`), without a graphics driver. A USB keyboard starts the tests, they find a SATA and an NVMe disk through drivers loaded at boot, a USB pointer plugged in later works, and Finish leads to power off.
+
+The library gained:
+
+- Devices plugged in while the UI runs work at once (`inotify` on `/dev/input`). One plugged in while another console shows is opened only after the return.
+- A keyboard pulled out with Shift down no longer leaves Shift stuck.
+- `Screen.follow` lets a program wait for one more descriptor in the same loop. `View.tile` is a button with a chosen size.
+
+**Still to do: boot it on a real PC.** Touchscreens, touchpads, card readers and RAID controllers have their drivers on the ISO, but none was tried.
+
+Limits:
+
+- Secure Boot must be off: GRUB is unsigned.
+- Memory: half of what is free, at most, and not the part the kernel uses. It is a quick check, no replacement for memtest86+.
+- Disks: 256 samples of 1 MiB per disk, read only. It finds disks in a bad state, not every bad sector, and it can't tell wrong data from right.
+- The processor test runs one core at a time, so it doesn't test heat or power supply.
+- The ISO has no graphics drivers, so the display test covers one output, at the size the firmware chose.
+- Not tested: network, sound, battery, sensors.
 
 ## Phase 5: optional
 

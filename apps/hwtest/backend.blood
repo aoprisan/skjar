@@ -1,0 +1,170 @@
+/// The process that tests. It owns the results and knows nothing of screens: whoever connects to its
+/// socket gets them, and a UI that crashes takes nothing along. It writes them to a file as well, so
+/// that a new backend carries on after this one crashed. It ends when its standard input does, which
+/// is when the program that started it is gone.
+namespace hwtest
+
+priv const PARENT: u64 = 0
+priv const DOOR: u64 = 1
+priv const UI: u64 = 2
+
+/// The least time between two reports of progress.
+priv const NEWS_NS: u64 = 100_000_000
+
+linear struct Bench {
+    report: Report, dir: str
+    poll: std.sys.Poller, door: std.os.Fd
+    /// The connected UI, or -1. A new one takes the place of an old one.
+    ui: i32, inbox: Inbox
+    runs: u64
+}
+
+fn state_file(dir: str) -> str { "$dir/state" }
+fn socket_file(dir: str) -> str { "$dir/socket" }
+
+/// The report in `dir`, if a backend has written one.
+fn saved(dir: str) -> Option<Report> needs { std.sys.Fs } {
+    let .Some(text) = text_in(state_file(dir)) else { return .None }
+    decode(text)
+}
+
+priv fn machine() -> str needs { std.sys.Fs, Sys } {
+    let cpu = text_in("/proc/cpuinfo") ?? ""
+    let name = "Unknown processor"
+    for line in cpu.lines() {
+        if !line.starts_with("model name") { continue }
+        let after: Option<std.text.Pair> = try line.split_once(":")
+        if after is .Some(p) { name = p.after.trim() }
+        break
+    }
+    let mem = text_in("/proc/meminfo") ?? ""
+    let m = CpuMask {}
+    let _ = (try Sys.sched_getaffinity(0, 128, mut m)).is_ok()
+    "$name, ${m.cores().len()} cores, ${meminfo(mem, "MemTotal") / 1024} MiB"
+}
+
+fn backend(dir: str)
+    needs { Sys, skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Process }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    std.sys.Process.ignore_sigpipe()
+    let report = saved(dir) ?? Report.new(machine())
+    report.recover()
+    // Left by the backend before this one.
+    let _ = (try std.sys.Fs.remove(socket_file(dir))).is_ok()
+    let door = std.os.unix_listen_with_mode(socket_file(dir), 4, 0o600)?
+    let poll = std.sys.Poll.open() catch { e => { std.os.close_quiet(move door); fail e } }
+    let b = Bench { report: move report, dir: dir.clone(), poll: move poll, door: move door, ui: -1, inbox: Inbox.new(), runs: 0 }
+    let ran = try b.serve()
+    b.hang_up()
+    let Bench { poll, door, .. } = move b
+    let _ = (try std.sys.Poll.close(mut poll)).is_ok()
+    std.os.close_quiet(move door)
+    ran?
+}
+
+priv fn Bench.serve(mut b: Bench)
+    needs { Sys, skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register(mut b.poll, 0, std.sys.Token { raw: PARENT }, readable)?
+    std.sys.Poll.register(mut b.poll, b.door.borrow().raw_fd(), std.sys.Token { raw: DOOR }, readable)?
+    b.save()?
+    loop {
+        if b.report.next() is .Some(job) {
+            if !b.test(job)? { return }
+        } else if !b.listen(.None)? { return }
+    }
+}
+
+/// Runs one test to its end, or until told to stop. `false` if the parent is gone.
+priv fn Bench.test(mut b: Bench, job: Job) -> bool
+    needs { Sys, skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    let i = b.report.at(job)
+    b.runs += 1
+    let w = start(job, b.runs, mut b.report.tests[i])
+    // Before the first step: this is how the next backend knows which test was too much for this one.
+    let ran = try b.test_steps(mut w, i)
+    w.end()
+    ran?
+}
+
+priv fn Bench.test_steps(mut b: Bench, mut w: Work, i: u64) -> bool
+    needs { Sys, skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    b.save()?
+    b.tell()
+    let told = std.sys.Clock.now()
+    loop {
+        let over = w.step(mut b.report.tests[i])
+        if over { b.save()?; b.tell(); return true }
+        if !b.listen(.Some(0))? { return false }
+        if b.report.tests[i].status != .Running { return true }
+        if std.sys.Clock.now() - told >= NEWS_NS { b.tell(); told = std.sys.Clock.now() }
+    }
+}
+
+/// Handles whatever is waiting. `false` if the parent is gone.
+priv fn Bench.listen(mut b: Bench, timeout_ns: Option<u64>) -> bool
+    needs { Sys, skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    let hits: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut b.poll, mut hits, timeout_ns)?
+    for h in hits {
+        match h.token.raw {
+            0 => {
+                let raw: [u8; 64] = [0; 64]
+                let n = std.os.Libc.read(0, mut raw) catch { std.os.Errno { code } => if code == 4 { 1i64 } else { 0i64 } }
+                if n <= 0 { return false }
+            }
+            1 => b.answer_door()
+            _ => b.hear()?
+        }
+    }
+    true
+}
+
+priv fn Bench.answer_door(mut b: Bench) needs { Sys, skjar.Kernel, std.os.Libc, std.sys.Poll } {
+    // SOCK_NONBLOCK | SOCK_CLOEXEC
+    let fd = Sys.accept4(b.door.borrow().raw_fd(), 0, 0, 0x80800) catch { std.os.Errno { .. } => return }
+    b.hang_up()
+    b.ui = fd
+    if (try std.sys.Poll.register(mut b.poll, fd, std.sys.Token { raw: UI }, std.sys.Interest.of(.Readable))).is_err() { b.hang_up() }
+    b.tell()
+}
+
+priv fn Bench.hang_up(mut b: Bench) needs { skjar.Kernel, std.sys.Poll } {
+    if b.ui < 0 { return }
+    let _ = (try std.sys.Poll.deregister(mut b.poll, b.ui)).is_ok()
+    let _ = skjar.Kernel.close(b.ui) catch { std.os.Errno { .. } => 0 }
+    b.ui = -1
+    b.inbox = Inbox.new()
+}
+
+priv fn Bench.hear(mut b: Bench) needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    // The door may have replaced the UI this was about, and then there is nothing yet.
+    if b.ui < 0 { return }
+    let raw: [u8; 1024] = [0; 1024]
+    let n = std.os.Libc.read(b.ui, mut raw) catch { std.os.Errno { code } => { if code == 4 || code == 11 { return }; 0i64 } }
+    if n <= 0 { b.hang_up(); return }
+    let .Some(orders) = b.inbox.feed(raw[0..n.to_u64()], "\n") else { b.hang_up(); return }
+    for o in orders { b.report.order(o) }
+    if !orders.is_empty() { b.save()?; b.tell() }
+}
+
+/// A UI that doesn't take its news is cut off. It comes back when it can, or is replaced.
+priv fn Bench.tell(mut b: Bench) needs { skjar.Kernel, std.os.Libc, std.sys.Poll } {
+    if b.ui < 0 { return }
+    let text = b.report.encode()
+    let sent = std.os.Libc.write(b.ui, std.bytes.of_str(text)) catch { std.os.Errno { .. } => -1 }
+    if sent != text.len().to_i64() { b.hang_up() }
+}
+
+priv fn Bench.save(b: Bench) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(state_file(b.dir), std.bytes.of_str(b.report.encode()))?
+}

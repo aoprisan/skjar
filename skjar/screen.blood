@@ -6,6 +6,12 @@ pub linear struct Screen {
     priv display: Display, priv tty: i32, priv devices: Vec<Device>
     priv poll: std.sys.Poller, priv watch: std.sys.SignalWatcher
     pub seat: Seat
+    /// Tells when `/dev/input` changes, or -1.
+    priv plugs: i32
+    /// What `follow` was given, or -1.
+    priv other: i32
+    /// The followed descriptor has something to read, or its other end is gone. The program clears it.
+    pub news: bool
     /// Another console is showing. Its keys are none of our business, so no device is open.
     priv away: bool
     /// Nothing drawn since the display was taken.
@@ -16,8 +22,10 @@ pub linear struct Screen {
 
 priv const CARD: u64 = 0
 priv const SIGNALS: u64 = 1
+priv const PLUGS: u64 = 2
+priv const OTHER: u64 = 3
 /// Device `i` has token `DEVICES + i`.
-priv const DEVICES: u64 = 2
+priv const DEVICES: u64 = 4
 
 /// Takes the console on `tty` and the first usable output of `card`. A failure here can leave the
 /// console taken; the parent gives it back.
@@ -35,9 +43,10 @@ pub fn Screen.open(card: str, tty: i32) -> Screen
             let seat = Seat.new(display.width().to_i64(), display.height().to_i64())
             let s = Screen {
                 display: move display, tty, devices: move devices, poll: move poll, watch: move watch, seat
-                away: false, blank: true, drawn: .None
+                plugs: watch_plugs(), other: -1, news: false, away: false, blank: true, drawn: .None
             }
-            s.listen()
+            s.listen(0)
+            if s.plugs >= 0 { let _ = (try hear(mut s.poll, s.plugs, PLUGS)).is_ok() }
             s
         }
         .Err(e) => {
@@ -68,9 +77,47 @@ priv fn hear(mut p: std.sys.Poller, fd: i32, token: u64) needs { std.sys.Poll } 
     }
 }
 
-/// A device that can't be polled is left out rather than ending the UI.
-priv fn Screen.listen(mut s: Screen) needs { Kernel, std.sys.Poll } {
-    for i in 0..s.devices.len() {
+/// Without this the UI still runs, but finds new devices only after a console switch.
+priv fn watch_plugs() -> i32 needs { Kernel } {
+    // IN_NONBLOCK | IN_CLOEXEC
+    let fd = Kernel.inotify_init1(0x80800) catch { std.os.Errno { .. } => return -1 }
+    // IN_CREATE, and IN_ATTRIB because udev lets the `input` group in only after that.
+    match (try Kernel.inotify_add_watch(fd, c"/dev/input", 0x104)) {
+        .Ok(_) => fd
+        .Err(_) => { let _ = Kernel.close(fd) catch { std.os.Errno { .. } => 0 }; -1 }
+    }
+}
+
+/// Opens what was plugged in since. While another console shows, `switched` does that on return.
+priv fn Screen.plugged(mut s: Screen) needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Poll } {
+    let raw: [u8; 1536] = [0; 1536]
+    loop {
+        let n = std.os.Libc.read(s.plugs, mut raw) catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+    }
+    if s.away { return }
+    let first = s.devices.len()
+    s.devices.append_move(Device.open_new(s.devices))
+    s.listen(first)
+}
+
+/// Makes `wait` also return when `fd` has something to read, and set `news`. One at a time.
+pub fn Screen.follow(mut s: Screen, fd: i32) needs { std.sys.Poll } fails { ScreenError } {
+    s.unfollow()
+    hear(mut s.poll, fd, OTHER)?
+    s.other = fd
+}
+
+/// Call this before closing the descriptor.
+pub fn Screen.unfollow(mut s: Screen) needs { std.sys.Poll } {
+    if s.other >= 0 { let _ = (try std.sys.Poll.deregister(mut s.poll, s.other)).is_ok() }
+    s.other = -1
+    s.news = false
+}
+
+/// Listens to the devices from `first` on. One that can't be polled is left out rather than ending the UI.
+priv fn Screen.listen(mut s: Screen, first: u64) needs { Kernel, std.sys.Poll } {
+    for i in first..s.devices.len() {
         if (try hear(mut s.poll, s.devices[i].fd, DEVICES + i)).is_err() {
             s.devices[i].close()
             s.devices[i].fd = -1
@@ -139,9 +186,15 @@ pub fn Screen.wait(mut s: Screen, timeout_ns: Option<u64>) -> Vec<Event>
         match h.token.raw {
             0 => s.display.finish()?
             1 => told = true
+            2 => s.plugged()
+            3 => s.news = true
             t => {
                 let i = t - DEVICES
-                if s.devices[i].fd >= 0 && !s.devices[i].read(mut s.seat, mut out) { s.unplug(i) }
+                if s.devices[i].fd >= 0 && !s.devices[i].read(mut s.seat, mut out) {
+                    s.unplug(i)
+                    // It will never say that the keys held on it came up.
+                    s.seat.let_go()
+                }
             }
         }
     }
@@ -176,7 +229,7 @@ priv fn Screen.switched(mut s: Screen)
                 s.blank = true
                 s.seat.let_go()
                 s.devices = Device.open_all()
-                s.listen()
+                s.listen(0)
             }
             .Some(_) => {}
         }
@@ -185,7 +238,8 @@ priv fn Screen.switched(mut s: Screen)
 
 /// Lets go of the display and the devices. The console itself is the parent's to restore.
 pub fn Screen.close(move s: Screen) needs { Kernel, std.os.Libc, std.sys.Poll, std.sys.Signals } {
-    let Screen { display, devices, poll, watch, tty, .. } = move s
+    let Screen { display, devices, poll, watch, tty, plugs, .. } = move s
+    if plugs >= 0 { let _ = Kernel.close(plugs) catch { std.os.Errno { .. } => 0 } }
     for d in devices { if d.fd >= 0 { d.close() } }
     let _ = (try std.sys.Poll.close(mut poll)).is_ok()
     // Closing the watcher makes the two signals deadly again, so the kernel must stop sending them.

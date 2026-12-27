@@ -84,6 +84,11 @@ pub fn View.button<Msg>(mut v: View<Msg>, key: str, text: str, move msg: Msg) {
     let _ = add(mut v, node(.Button, key, Box { pad: 12, radius: 8 }, text, .Send { msg: move msg }))
 }
 
+/// A button of a given size, such as one tile of a grid.
+pub fn View.tile<Msg>(mut v: View<Msg>, key: str, w: Size, h: Size, text: str, move msg: Msg) {
+    let _ = add(mut v, node(.Button, key, Box { w, h, pad: 12, radius: 8 }, text, .Send { msg: move msg }))
+}
+
 pub fn View.toggle<Msg>(mut v: View<Msg>, key: str, on: bool, move msg: Msg) {
     let n = node(.Toggle, key, Box {}, "", .Send { msg: move msg })
     n.on = on

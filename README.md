@@ -5,7 +5,7 @@ A small, Linux-only sibling of [fbui](https://github.com/aoprisan/fbui).
 
 ![Every widget](docs/widgets.png)
 
-**Status: Phase 3.** Eight widgets: label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group. In QEMU they run on a DRM display by mouse, touch and keyboard. The UI switches consoles and gives the text console back after a crash. It has not run on real hardware yet. See `PLAN.md`.
+**Status: Phase 4.** Eight widgets: label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group. In QEMU they run on a DRM display by mouse, touch and keyboard. The UI switches consoles and gives the text console back after a crash. A first real use, a bootable hardware test, runs in QEMU too. It has not run on real hardware yet. See `PLAN.md`.
 
 ```blood
 fn draw(s: State, mut v: skjar.View<Msg>) {
@@ -27,6 +27,20 @@ blood build crashcheck.main -o out/crashcheck && ./out/crashcheck   # console su
 ```
 
 On a text console, as root (or in the `video` and `input` groups, which is untested), `./out/counter --screen` or `./out/widgets --screen` runs on the display. Escape ends it, and so do 60 seconds without input. Keep SSH open the first time: the keyboard belongs to the UI while it runs.
+
+## The hardware test
+
+![Hardware test](docs/hwtest.png)
+
+```sh
+blood build hwtest.main -o out/hwtest
+python3 tools/iso.py            # writes out/hwtest.iso; its header lists what it needs
+python3 tools/iso.py test       # boots it in QEMU, by BIOS and by UEFI
+```
+
+Write `out/hwtest.iso` to a USB stick with `dd` (this erases the stick) and boot from it, by BIOS or UEFI, with Secure Boot off. It tests processor, memory, disks, display, pointer and keyboard. It reads disks but never writes to them. Root shells without a password wait on Alt-F2 and Alt-F3. On a running system, `./out/hwtest --screen` does the same on a text console.
+
+## Checks
 
 `python3 tools/qemu.py` checks all that in QEMU, without touching your display. Its header lists what it needs.
 
