@@ -1,6 +1,7 @@
 /// Holds the last tree, the shadow surface, and what the program needn't know: focus, scrolling, the
-/// caret, a drag under way. No clock, no device: feed it views and events, and it returns damage and
-/// messages. That is what makes it testable without a screen. Painting is in `paint.blood`.
+/// caret, a drag under way, what is moving. No clock, no device: feed it views, events and the time,
+/// and it returns damage and messages. That is what makes it testable without a screen. Painting is
+/// in `paint.blood`.
 namespace skjar
 
 @derive(Copy, Eq, Show) pub enum Event {
@@ -43,14 +44,19 @@ pub struct Ui<Msg> {
     priv before: Option<(str, u64)>
     /// Damage from events, painted by the next `show`.
     priv stale: Damage
+    /// Toggles and progress bars on their way to a new value.
+    priv glides: Map<str, Glide>
 }
+
+/// `at` is fixed by each `show`, so that every part of a frame is painted from the same value.
+@derive(Copy) priv struct Glide { path: motion.Segment, from: u64, until: u64, at: f32 }
 
 pub fn Ui.new<Msg>(w: u64, h: u64, move font: Font) -> Ui<Msg> {
     let surface = Surface.new(w, h)
     let stale = Damage.of(surface.bounds())
     Ui {
         surface: move surface, font: move font, theme: Theme {}, shown: View.new<Msg>(), focus: .None
-        pressed: .None, from: (0, 0), dragged: false, grabbed: 0, scrolls: Map.new(), caret: 0, before: .None, stale: move stale
+        pressed: .None, from: (0, 0), dragged: false, grabbed: 0, scrolls: Map.new(), caret: 0, before: .None, stale: move stale, glides: Map.new()
     }
 }
 
@@ -78,8 +84,13 @@ priv fn same<Msg>(a: Node<Msg>, b: Node<Msg>) -> bool {
         && a.value == b.value && a.max == b.max && a.items == b.items
 }
 
-/// Lays out the new tree, repaints only what changed, and returns the boxes to copy out.
-pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>) -> Damage {
+/// Something is still moving: call `show` again soon, with a later time.
+pub fn Ui.is_moving<Msg>(u: Ui<Msg>) -> bool { !u.glides.is_empty() }
+
+/// Lays out the new tree, repaints only what changed, and returns the boxes to copy out. With the
+/// time (`now`, in nanoseconds from any start) toggles and progress bars glide to a new value;
+/// without it they jump.
+pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .None) -> Damage {
     let v = move next
     let area = u.surface.bounds()
     v.layout(u.font, area)
@@ -91,6 +102,7 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>) -> Damage {
             .Some(j) => if !same(u.shown.nodes[j], v.nodes[i]) {
                 damage.add(u.shown.nodes[j].rect)
                 damage.add(v.nodes[i].rect)
+                if now is .Some(t) { u.start_glide(u.shown.nodes[j], v.nodes[i], t) }
             }
             .None => damage.add(v.nodes[i].rect)
         }
@@ -102,6 +114,8 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>) -> Damage {
     }
     damage = damage.clip(area)
     u.shown = move v
+    u.step_glides(now, mut damage)
+    damage = damage.clip(area)
     // The program may have shown a shorter list or another text than the one last edited.
     for i in 0..u.shown.nodes.len() { if u.shown.nodes[i].kind == .List { u.scroll_to(i, scroll_of(u, i)) } }
     let before = std.mem.replace(mut u.before, .None)
@@ -115,6 +129,56 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>) -> Damage {
     u.stale = Damage.none()
     for r in damage.boxes { paint(mut u, r) }
     damage
+}
+
+/// How far along a toggle or a bar is, from 0 to 1. Nothing else glides.
+priv fn goal<Msg>(n: Node<Msg>) -> Option<f32> {
+    match n.kind {
+        .Toggle => .Some(if n.on { 1.0 } else { 0.0 })
+        .Bar => .Some((n.value.to_f64() / n.max.to_f64()).to_f32())
+        _ => .None
+    }
+}
+
+/// Less than half a pixel of a bar 1000 pixels long.
+priv const NEAR: f32 = 0.0005
+
+priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1_000_000_000.0).to_f32() }
+
+priv fn Ui.start_glide<Msg>(mut u: Ui<Msg>, old: Node<Msg>, new: Node<Msg>, now: u64) {
+    if old.kind != new.kind { return }
+    let (Option.Some(was), Option.Some(to)) = (goal(old), goal(new)) else { return }
+    if was == to { return }
+    let spring = if new.kind == .Bar { motion.SETTLE.enter } else { motion.SNAP.enter }
+    // One that is still moving goes on from where it is, as fast as it is.
+    let start = match u.glides.lookup(new.key) {
+        .Some(g) => motion.pose(g.path, seconds(now.saturating_sub(g.from)))
+        .None => motion.Pose { x: was, v: 0.0 }
+    }
+    let path = motion.segment(spring, start.x, start.v, to)
+    let long = (motion.settle_after(path, NEAR).to_f64() * 1_000_000_000.0).to_u64()
+    u.glides.insert(new.key.clone(), Glide { path, from: now, until: now + long, at: start.x })
+}
+
+/// Moves each to where it is `now`, and drops those that arrived or are gone.
+priv fn Ui.step_glides<Msg>(mut u: Ui<Msg>, now: Option<u64>, mut damage: Damage) {
+    if u.glides.is_empty() { return }
+    let old = std.mem.replace(mut u.glides, Map.new())
+    for i in 0..u.shown.nodes.len() {
+        let .Some(g) = old.lookup(u.shown.nodes[i].key) else { continue }
+        damage.add(u.shown.nodes[i].rect)
+        if goal(u.shown.nodes[i]) == .Some(g.path.target) && now is .Some(t) && t < g.until {
+            u.glides.insert(u.shown.nodes[i].key.clone(), Glide { at: motion.pose(g.path, seconds(t.saturating_sub(g.from))).x, ..g })
+        }
+    }
+}
+
+/// Where to paint it: `whole` pixels are the full way, `rest` where it stands when nothing moves.
+fn Ui.along<Msg>(u: Ui<Msg>, i: u64, whole: i64, rest: i64) -> i64 {
+    match u.glides.lookup(u.shown.nodes[i].key) {
+        .Some(g) => std.num.clamp((g.at.to_f64() * whole.to_f64() + 0.5).floor().to_i64(), 0, whole)
+        .None => rest
+    }
 }
 
 priv fn Ui.touch<Msg>(mut u: Ui<Msg>, i: u64) { u.stale.add(u.shown.nodes[i].rect) }

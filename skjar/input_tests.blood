@@ -179,3 +179,21 @@ test "the cursor leaves no trace, at any edge" {
         assert s.px == clean
     }
 }
+
+test "on a turned panel a touch lands on what is shown there; a mouse isn't turned" {
+    for degrees in [0u64, 90, 180, 270] {
+        let turn = Turn.of_degrees(degrees) ?? .None
+        let (w, h) = turn.size(1280, 800)
+        let s = Seat.new(1280, 800, turn)
+        // The panel reports in its own pixels.
+        let d = Decoder { how: .Touch, ax: Axis { max: w.to_i32() - 1 }, ay: Axis { max: h.to_i32() - 1 } }
+        for (x, y) in [(0i64, 0i64), (1279, 0), (1279, 799), (0, 799), (100, 700)] {
+            let p = turn.place(1280, 800, x, y)
+            let out = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, p.0.to_i32()), (3, 0x36, p.1.to_i32()), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)])
+            assert out == [Event.Down { x, y }, .Up { x, y }].to_vec()
+        }
+        let m = device(.None)
+        let _ = play(mut m, mut s, [(2, 0, 7), (2, 1, -5), (0, 0, 0)])
+        assert (s.x, s.y) == (107, 695)
+    }
+}

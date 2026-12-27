@@ -5,7 +5,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 ## Blood
 
 - Pinned to **0.0.25**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.25/share/skill/std.sig`.
-- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all five apps too: `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen` or `host`, also run `python3 tools/qemu.py` (a minute; name lanes to run only those).
+- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all five apps too: `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen`, `fbdev`, `turn` or `host`, also run `python3 tools/qemu.py` (about two minutes; name lanes to run only those).
 - Don't raise the toolchain pin unless asked.
 
 ## Map
@@ -14,7 +14,9 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 |---|---|
 | `skjar/abi.blood` | Kernel constants, `@repr(C)` structs, the `Kernel` extern service |
 | `skjar/scanout.blood` | Mapped scan-out buffer, copy-out in XRGB8888 or RGB565; `Scratch`, for arrays the kernel fills |
-| `skjar/drm.blood` | List outputs, set the mode, two dumb buffers, page flips |
+| `skjar/drm.blood` | List outputs, set the mode, two dumb buffers, page flips; `Display`, also over fbdev |
+| `skjar/fbdev.blood` | What `/dev/fb0` says about itself, for a `Display` without flips |
+| `skjar/turn.blood` | Turned panels: where a point or box of the picture ends up. Pure |
 | `skjar/input.blood` | Raw input records to `Event`s: mouse, tablet, touch, US keys. Pure |
 | `skjar/evdev.blood` | Finds, opens and reads `/dev/input/event*` |
 | `skjar/screen.blood` | The event loop: display, devices, hotplug, console switches and one descriptor of the program in one `wait` |
@@ -25,7 +27,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/damage.blood` | The changed parts: a few boxes that never overlap. Pure |
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, spell events for headless runs |
-| `skjar/ui.blood` | Diff, damage, focus, and what each widget does with an event |
+| `skjar/ui.blood` | Diff, damage, focus, glides, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
 | `apps/hwtest/work.blood` | The processor, memory and disk tests, in slices of about 20 ms |
@@ -34,7 +36,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/hwtest/main.blood` | Which process does what, and the UI's loop |
 | `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
-| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, kills the UI and the hardware test's backend, compares screens |
+| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, turns the panel, does without DRM, kills the UI and the hardware test's backend, compares screens |
 
 ## Rules that aren't obvious
 
@@ -52,3 +54,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 12. **A node draws only inside its own rect**, and the same way whatever part is asked for. New widget state that changes pixels must call `touch`.
 13. **The hardware test never writes to a disk.** Open block devices read-only.
 14. After a change to `apps/hwtest`, run `python3 tools/qemu.py hwtest`, and after one to `tools/iso.py`, build the ISO and run its `test`.
+15. **A glide's value is fixed by `show`**, not by `paint`, so that all parts of a frame agree. Without a time, everything jumps: goldens and headless runs rely on it.
+16. The panel's coordinates exist only in `Scanout.present` and `Decoder.flush`. Everything else is upright.

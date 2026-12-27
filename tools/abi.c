@@ -38,7 +38,8 @@ int main(void) {
   S(drm_mode_get_encoder); S(drm_mode_crtc); O(drm_mode_crtc, mode); S(drm_mode_crtc_page_flip);
   S(drm_mode_create_dumb); O(drm_mode_create_dumb, size); S(drm_mode_map_dumb); S(drm_mode_destroy_dumb);
   S(drm_mode_fb_cmd); S(drm_mode_fb_dirty_cmd); S(drm_event_vblank);
-  S(fb_var_screeninfo); S(fb_fix_screeninfo); O(fb_fix_screeninfo, line_length);
+  S(fb_var_screeninfo); S(fb_fix_screeninfo); O(fb_var_screeninfo, bits_per_pixel); O(fb_var_screeninfo, red);
+  O(fb_fix_screeninfo, smem_start); O(fb_fix_screeninfo, visual); O(fb_fix_screeninfo, line_length); O(fb_fix_screeninfo, accel);
   S(input_event); O(input_event, type); S(input_absinfo); S(vt_mode); S(vt_stat); S(pollfd);
   return 0;
 }

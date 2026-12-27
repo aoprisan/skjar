@@ -35,7 +35,8 @@ pub fn Patience.new(limit_ns: u64) -> Patience needs { std.sys.Clock } { Patienc
 
 /// Like `Screen.wait`, but `.None` once there was no input for too long. Time doesn't count while
 /// another console shows, and moving the mouse does as input though it may cause no event.
-pub fn Screen.next(mut s: Screen, mut p: Patience) -> Option<Vec<Event>>
+/// `soon`, as from `Ui.is_moving`, makes it return in time for the next frame.
+pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false) -> Option<Vec<Event>>
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
@@ -44,11 +45,16 @@ pub fn Screen.next(mut s: Screen, mut p: Patience) -> Option<Vec<Event>>
     let timed = p.limit_ns > 0 && !away
     if timed && idle >= p.limit_ns { return .None }
     let left: Option<u64> = if timed { .Some(p.limit_ns - idle) } else { .None }
+    // With a flip on its way the display itself sets the pace.
+    if soon && s.is_ready() { left = .Some(std.num.min(left ?? FRAME, FRAME)) }
     let seat = s.seat
     let events = s.wait(left)?
     if away || s.seat != seat || !events.is_empty() { p.last = std.sys.Clock.now() }
     .Some(move events)
 }
+
+/// A sixtieth of a second.
+priv const FRAME: u64 = 16_666_667
 
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
 /// name, `X,Y` for a tap, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, and `type:TEXT`.

@@ -44,12 +44,13 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
             }
             .Toggle => {
                 let on = u.shown.nodes[i].on
-                u.surface.frame(r, 15, if on { t.accent } else { t.off }, ring)
-                u.surface.fill_round(IRect { x: if on { r.x + 29 } else { r.x + 3 }, y: r.y + 3, w: 24, h: 24 }, 12, 0xffffff)
+                let tint = u.along(i, 255, if on { 255 } else { 0 })
+                u.surface.frame(r, 15, blend(t.off, t.accent, tint.to_u32()), ring)
+                u.surface.fill_round(IRect { x: r.x + 3 + u.along(i, 26, if on { 26 } else { 0 }), y: r.y + 3, w: 24, h: 24 }, 12, 0xffffff)
             }
             .Check => u.paint_check(i, r, ring)
             .Bar => {
-                let done = r.w * u.shown.nodes[i].value / u.shown.nodes[i].max
+                let done = u.along(i, r.w, r.w * u.shown.nodes[i].value / u.shown.nodes[i].max)
                 u.surface.fill_round(r, r.h / 2, t.off)
                 fill_part(mut u.surface, IRect { x: r.x, y: r.y, w: done, h: r.h }, r, r.h / 2, t.accent)
             }

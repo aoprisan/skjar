@@ -52,10 +52,10 @@ fn update(mut s: State, m: Msg) {
     }
 }
 
-fn show(mut u: skjar.Ui<Msg>, s: State) -> skjar.Damage {
+fn show(mut u: skjar.Ui<Msg>, s: State, now: Option<u64> = .None) -> skjar.Damage {
     let v = skjar.View.new<Msg>()
     draw(s, mut v)
-    u.show(move v)
+    u.show(move v, now)
 }
 
 @derive(Eq, Show)
@@ -115,10 +115,10 @@ fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
     let patience = skjar.Patience.new(patience_ns)
     loop {
         if screen.is_ready() {
-            let damage = show(mut u, s)
+            let damage = show(mut u, s, .Some(std.sys.Clock.now()))
             screen.show(mut u.surface, damage)?
         }
-        let .Some(events) = screen.next(mut patience)? else {
+        let .Some(events) = screen.next(mut patience, u.is_moving())? else {
             std.sys.Stdio.eprintln("widgets: no input, ending")
             return
         }

@@ -32,7 +32,7 @@ mount -t tmpfs r /run
 # Loads a driver for each device that is there, and for each that comes later.
 mdev -d
 for u in $(find /sys/devices -name uevent); do echo add > $u; done
-n=0; while [ ! -e /dev/dri/card0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+n=0; while [ ! -e /dev/dri/card0 ] && [ ! -e /dev/fb0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
 # Shells on the other consoles, and on the serial line if there is one.
 for t in 2 3; do while true; do setsid sh -c "exec sh -i </dev/tty$t >/dev/tty$t 2>&1"; sleep 1; done & done
 if stty -F /dev/ttyS0 > /dev/null 2>&1; then

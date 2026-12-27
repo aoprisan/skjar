@@ -36,36 +36,110 @@ pub fn Scratch.take<T: std.Copy>(s: Scratch, at: u64, n: u64) -> Vec<T> needs { 
 }
 
 /// Linear: forgetting to unmap is a compile error.
-pub linear struct Scanout { priv addr: u64, priv bytes: u64, pub stride: u64 }
+pub linear struct Scanout {
+    priv addr: u64, priv bytes: u64, pub stride: u64
+    /// Bytes before the first visible pixel.
+    priv skip: u64
+}
 
 pub fn Scanout.map(fd: i32, offset: u64, stride: u64, rows: u64) -> Scanout needs { Kernel } fails { std.os.Errno } {
     let bytes = stride * rows
     let addr = Kernel.mmap(0, bytes, 3, 1, fd, offset)
     if addr == std.u64.MAX { fail std.os.Errno { code: 12 } }
-    Scanout { addr, bytes, stride }
+    Scanout { addr, bytes, stride, skip: 0 }
 }
+
+/// For memory whose visible part starts `skip` bytes in.
+pub fn Scanout.map_part(fd: i32, bytes: u64, skip: u64, stride: u64) -> Scanout needs { Kernel } fails { std.os.Errno } {
+    let addr = Kernel.mmap(0, bytes, 3, 1, fd, 0)
+    if addr == std.u64.MAX { fail std.os.Errno { code: 12 } }
+    Scanout { addr, bytes, stride, skip }
+}
+
+/// Maps nothing, and takes no pixels.
+pub fn Scanout.nothing() -> Scanout { Scanout { addr: 0, bytes: 0, stride: 0, skip: 0 } }
 
 pub fn Scanout.close(move s: Scanout) needs { Kernel } fails { std.os.Errno } {
     let Scanout { addr, bytes, .. } = move s
-    let _ = Kernel.munmap(addr, bytes)?
+    if bytes > 0 { let _ = Kernel.munmap(addr, bytes)? }
 }
 
-/// Copies one damaged box out, row by row, in the panel's format.
-pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool) needs { std.Unsafe } {
+/// Rows turned at once. A column of the picture touches a new cache line for every pixel, so each
+/// line fetched should serve several rows.
+priv const BLOCK: u64 = 16
+
+/// Copies one damaged box of `src` out, in the panel's format and turned its way.
+pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool, turn: Turn = .None) needs { std.Unsafe } {
     let c = damage.clip(src.bounds())
-    let x0 = c.x.to_u64()
-    let w = c.w.to_u64()
-    for j in 0..c.h.to_u64() {
-        let y = c.y.to_u64() + j
-        let row = src.px[y * src.w + x0..y * src.w + x0 + w]
-        if rgb565 {
-            assert (y + 1) * s.stride <= s.bytes && (x0 + w) * 2 <= s.stride
-            let dst: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw<u16>(s.addr + y * s.stride + x0 * 2)
-            for i in 0..w { dst.write_at(i, to_565(row[i], x0 + i, y)) }
-        } else {
-            assert (y + 1) * s.stride <= s.bytes && (x0 + w) * 4 <= s.stride
-            let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(s.addr + y * s.stride + x0 * 4)
-            for i in 0..w { dst.write_at(i, row[i]) }
-        }
+    if c.is_empty() { return }
+    let d = turn.place_box(src.w.to_i64(), src.h.to_i64(), c)
+    let x0 = d.x.to_u64()
+    let y0 = d.y.to_u64()
+    let w = d.w.to_u64()
+    let h = d.h.to_u64()
+    if turn == .None {
+        for y in y0..y0 + h { s.put(x0, y, src.px[y * src.w + x0..y * src.w + x0 + w], rgb565) }
+        return
     }
+    // The pixel shown at the box's corner, and how far away its neighbours right and below are.
+    let from = source_of(src, turn, d.x, d.y)
+    let right = if w > 1 { source_of(src, turn, d.x + 1, d.y) - from } else { 0 }
+    let below = if h > 1 { source_of(src, turn, d.x, d.y + 1) - from } else { 0 }
+    let lines = Vec.filled<u32>(BLOCK * w, 0)
+    let y: u64 = 0
+    while y < h {
+        let n = std.num.min(BLOCK, h - y)
+        let top = from + y.to_i64() * below
+        for x in 0..w {
+            let at = top + x.to_i64() * right
+            for k in 0..n { lines[k * w + x] = src.px[(at + k.to_i64() * below).to_u64()] }
+        }
+        for k in 0..n { s.put(x0, y0 + y + k, lines[k * w..k * w + w], rgb565) }
+        y += n
+    }
+}
+
+/// The index in `src.px` of what the panel shows at `x`, `y`.
+priv fn source_of(src: Surface, turn: Turn, x: i64, y: i64) -> i64 {
+    let (w, h) = turn.size(src.w.to_i64(), src.h.to_i64())
+    let p = turn.undo().place(w, h, x, y)
+    p.1 * src.w.to_i64() + p.0
+}
+
+/// One row of pixels, starting at `x`, `y` of the panel.
+priv fn Scanout.put(s: Scanout, x: u64, y: u64, row: [u32], rgb565: bool) needs { std.Unsafe } {
+    let size: u64 = if rgb565 { 2 } else { 4 }
+    let at = s.skip + y * s.stride + x * size
+    assert (x + row.len()) * size <= s.stride && at + row.len() * size <= s.bytes
+    if rgb565 { put_565(std.ffi.MutPtr.from_raw<u16>(s.addr + at), row, x, y) } else {
+        let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(s.addr + at)
+        for i in 0..row.len() { dst.write_at(i, row[i]) }
+    }
+}
+
+/// Eight pixels at once, each lane the same steps as `pack_565`. Written out because the compiler
+/// doesn't find it by itself; it is what makes 16 bits as fast to copy out as 32.
+@overflow(wrap)
+priv fn put_565(dst: std.ffi.MutPtr<u16>, row: [u32], x: u64, y: u64) needs { std.Unsafe } {
+    let add = dither4(x, y)
+    // The dither repeats after four.
+    let more = std.simd.u32x8.from_array([add[0], add[1], add[2], add[3], add[0], add[1], add[2], add[3]])
+    let low7 = std.simd.u32x8.splat(0x7f7f7f)
+    let top = std.simd.u32x8.splat(0x808080)
+    let red = std.simd.u32x8.splat(0xf800)
+    let green = std.simd.u32x8.splat(0x07e0)
+    let blue = std.simd.u32x8.splat(0x001f)
+    let whole = row.len() & ~7
+    let i: u64 = 0
+    while i < whole {
+        let p = std.simd.u32x8.load_slice(row, i)
+        let low = (p & low7) + more
+        let high = p & top
+        let over = low & high
+        let v = low | high | ((over + over) - (over >> 7))
+        let q = std.simd.u32x8.to_array(((v >> 8) & red) | ((v >> 5) & green) | ((v >> 3) & blue))
+        for k in 0..8 { dst.write_at(i + k, q[k].to_u16()) }
+        i += 8
+    }
+    while i < row.len() { dst.write_at(i, pack_565(row[i], add[i & 3])); i += 1 }
 }

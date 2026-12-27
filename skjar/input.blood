@@ -41,9 +41,11 @@ pub struct Seat {
     /// Ctrl-Alt-Fn asked for this console. Whoever acts on it clears it.
     pub vt: Option<u8> = .None
     priv mods: u8 = 0, priv caps: bool = false
+    /// How the picture is turned on the panel, which is what a touchscreen's positions are relative to.
+    pub turn: Turn = .None
 }
 
-pub fn Seat.new(w: i64, h: i64) -> Seat { Seat { w, h, x: w / 2, y: h / 2 } }
+pub fn Seat.new(w: i64, h: i64, turn: Turn = .None) -> Seat { Seat { w, h, x: w / 2, y: h / 2, turn } }
 
 /// Forgets held keys: their release may never arrive, as when another console got it.
 pub fn Seat.let_go(mut s: Seat) { s.mods = 0; s.vt = .None }
@@ -142,7 +144,10 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     }
     let at: Option<u64> = if d.how == .Touch { d.finger } else if d.moved { .Some(0) } else { .None }
     if at is .Some(i) {
-        s.point(d.ax.scale(d.x[i], s.w), d.ay.scale(d.y[i], s.h))
+        // Mouse movement, above, isn't turned: the hand follows the picture.
+        let (w, h) = s.turn.size(s.w, s.h)
+        let (x, y) = s.turn.undo().place(w, h, d.ax.scale(d.x[i], w), d.ay.scale(d.y[i], h))
+        s.point(x, y)
         s.cursor = d.how == .Tablet
     }
     d.moved = false

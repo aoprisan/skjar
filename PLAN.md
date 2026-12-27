@@ -96,9 +96,27 @@ Limits:
 - The ISO has no graphics drivers, so the display test covers one output, at the size the firmware chose.
 - Not tested: network, sound, battery, sensors.
 
-## Phase 5: optional
+## Phase 5: fbdev, fast RGB565, turned panels, animation. Done headless and in QEMU, not yet on hardware
 
-fbdev fallback, RGB565 speed (5 ms a 1080p frame in the spike, against 2 ms for XRGB), rotation, animation through Blood's `motion` package.
+- **fbdev** (`fbdev.blood`). `Screen.open` takes `/dev/fb0` when the card it was given is missing or can't show anything, but not when it is busy or forbidden. A path such as `/dev/fb0` asks for it directly.
+- **RGB565.** A 1080p frame takes 1.4 ms instead of 5.0, as long as XRGB. Best of 60 full frames into a memfd with the default `blood build`, on a 2.1 GHz Xeon in a cloud VM. The pixels are the same as before.
+- **Turned panels** (`turn.blood`). `Screen.open(card, tty, .Right)`, or `counter --screen CARD TTY SECONDS 90`. Program, layout and cursor stay upright; touch positions turn along, mouse movement doesn't. A 1080p frame takes 3.7 ms.
+- **Animation**, with springs from Blood's `motion`. Toggles and progress bars glide if `Ui.show` gets the time, and jump if not, so headless runs and tests are as before. `Ui.is_moving` tells `Screen.next` to come back for the next frame. `counter` and `widgets` use it.
+
+Headless: random boxes in all four orientations, both formats and with gaps beside the rows land where a pixel-by-pixel copy puts them, and nowhere else. Partial repaints in the middle of a glide equal full ones. A glide ends on exactly the picture a jump gives.
+
+In QEMU 8.2, new lanes of `tools/qemu.py`:
+
+- `old_card`: a guest without DRM, on `cirrusfb` at 1024x768 with 16 bits. The UI falls back to `/dev/fb0`, the screen is the dithered headless render, console switches work, and SIGKILL gives the console back.
+- `turned`: 90 degrees through DRM, then 180 through virtio-gpu's fbdev emulation, by touch.
+- `keys`: a toggle is seen on its way, and the four idle seconds after it still have no wake-up.
+
+Limits:
+
+- fbdev has no vertical sync, so motion can tear. It keeps the mode it finds, and takes only true-colour XRGB8888 and RGB565, not BGR, 24 bits or a palette.
+- DRM still always gets XRGB8888.
+- The turn isn't read from the kernel's panel orientation; the program must say it. `hwtest` and its ISO can't be turned yet.
+- Only toggles and progress bars move. Lists still scroll in steps.
 
 ## Known limits today
 

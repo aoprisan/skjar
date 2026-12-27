@@ -1,0 +1,38 @@
+/// Turned panels. The program draws upright; only the copy-out and the positions a device reports
+/// know that the panel is mounted another way. Pure.
+namespace skjar
+
+/// How far the picture is turned on the panel, clockwise.
+@derive(Copy, Eq, Show) pub enum Turn { None, Right, Over, Left }
+
+/// 0, 90, 180 or 270.
+pub fn Turn.of_degrees(n: u64) -> Option<Turn> {
+    match n { 0 => .Some(.None), 90 => .Some(.Right), 180 => .Some(.Over), 270 => .Some(.Left), _ => .None }
+}
+
+pub fn Turn.undo(t: Turn) -> Turn { match t { .Right => .Left, .Left => .Right, _ => t } }
+
+/// The size of a `w` x `h` picture once turned.
+pub fn Turn.size(t: Turn, w: i64, h: i64) -> (i64, i64) {
+    match t { .Right => (h, w), .Left => (h, w), _ => (w, h) }
+}
+
+/// Where the point `x`, `y` of a `w` x `h` picture ends up.
+pub fn Turn.place(t: Turn, w: i64, h: i64, x: i64, y: i64) -> (i64, i64) {
+    match t {
+        .None => (x, y)
+        .Right => (h - 1 - y, x)
+        .Over => (w - 1 - x, h - 1 - y)
+        .Left => (y, w - 1 - x)
+    }
+}
+
+/// Where a box that isn't empty ends up.
+pub fn Turn.place_box(t: Turn, w: i64, h: i64, r: IRect) -> IRect {
+    let a = t.place(w, h, r.x, r.y)
+    let b = t.place(w, h, r.x + r.w - 1, r.y + r.h - 1)
+    let x = std.num.min(a.0, b.0)
+    let y = std.num.min(a.1, b.1)
+    let (tw, th) = t.size(r.w, r.h)
+    IRect { x, y, w: tw, h: th }
+}

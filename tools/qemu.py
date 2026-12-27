@@ -21,7 +21,7 @@ OUT = os.path.abspath("out/qemu")
 # The headless apps write to one fixed name.
 HEADLESS = threading.Lock()
 APPS = ["counter", "outputs", "widgets", "hwtest"]
-MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input"]
+MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
 # What the `widgets` lane does, in the words of skjar's `events_of`.
@@ -32,7 +32,8 @@ export PATH=/bin
 mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
 mkdir -p /dev/pts; mount -t devpts d /dev/pts
 for m in virtio_dma_buf virtio-gpu virtio_input; do insmod /mod/$m.ko; done
-n=0; while [ ! -e /dev/dri/card0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+grep -q old_card /proc/cmdline && insmod /mod/cirrusfb.ko mode_option=1024x768-16@60
+n=0; while [ ! -e /dev/fb0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
 echo 0 > /proc/sys/kernel/printk
 echo 0 > /sys/class/graphics/fbcon/cursor_blink
 # A cursor that blinks or not would make two screenshots of the same text differ.
@@ -54,7 +55,9 @@ SCRIPTS = {
     "brief": "counter --screen /dev/dri/card0 /dev/tty 1 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "hw": "hwtest --screen /dev/dri/card0 /dev/tty > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
-    "bare": "counter --child /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "right": "counter --screen /dev/dri/card0 /dev/tty 300 90 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "over": "counter --screen /dev/fb0 /dev/tty 300 180 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "bare": "counter --child /dev/dri/card0 /dev/tty 300 0 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
 }
 
 
@@ -167,8 +170,9 @@ def read_ppm(path):
 
 def render(name, *events, app="counter", size=(W, H)):
     """What the app draws headless after these events."""
-    run(os.path.abspath(f"out/{app}"), *map(str, size), *events, capture_output=True)
-    os.replace(f"{app}.png", f"{OUT}/{name}.png")
+    with HEADLESS:
+        run(os.path.abspath(f"out/{app}"), *map(str, size), *events, capture_output=True)
+        os.replace(f"{app}.png", f"{OUT}/{name}.png")
     return read_png(f"{OUT}/{name}.png")
 
 
@@ -272,7 +276,8 @@ class Guest:
 class Lane:
     """One guest and the checks made in it."""
 
-    def __init__(self, guest, frames, name):
+    def __init__(self, guest, frames, name, dri=True):
+        self.dri = dri
         self.g, self.frames, self.name = guest, frames, name
         self.log, self.failed = [], 0
 
@@ -284,7 +289,7 @@ class Lane:
         self.failed += not ok
 
     def boot(self):
-        self.g.until("ls /dev/dri", "card0", 180)
+        self.g.until("ls /dev/dri /dev/fb0 2>&1", "card0" if self.dri else "/dev/fb0\n", 180)
         typed, self.text = self.g.console("before", 60)
         px = self.text[2]
         lit = sum(1 for i in range(0, len(px), 3) if px[i:i + 3] != b"\0\0\0")
@@ -495,6 +500,19 @@ def keys(t):
         t.g.press(*k)
     t.logs("tab, enter, space and shift-tab", "n 2, dim false")
     t.sees("the screen agrees", t.frames["keyed"])
+    for _ in range(2):
+        t.g.press("tab")
+    # The toggle slides: catch it on its way.
+    shots = []
+    t.g.ask("send-key", keys=[{"type": "qcode", "data": "spc"}])
+    end = time.time() + 1.5
+    while time.time() < end:
+        t.g.ask("screendump", filename=f"{t.g.dir}/slide.ppm", format="ppm")
+        now = read_ppm(f"{t.g.dir}/slide.ppm")[2]
+        if not shots or shots[-1] != now:
+            shots.append(now)
+    t.check(f"the toggle slides: {len(shots)} different pictures", len(shots) >= 4)
+    t.sees("it ends where the headless render has it", t.frames["slid"])
     used = "p=$(pid_of --child); cut -d ' ' -f 14,15 /proc/$p/stat; grep ctxt /proc/$p/status"
     before = t.g.sh(used)
     time.sleep(4)
@@ -502,6 +520,92 @@ def keys(t):
     t.g.press("esc")
     t.ended(0)
     t.back("after Escape")
+
+
+def turned(t):
+    """A panel mounted on its side, then one upside down through the kernel's fbdev emulation."""
+    finger = fingers(t)
+    w, h = H, W
+    more, toggle = (w - (W - MORE[0]), MORE[1]), (w - (W - TOGGLE[0]), TOGGLE[1])
+    want = render("right", *["%d,%d" % at for at in (more, more, toggle)], size=(w, h))
+    t.start("right")
+    for x, y in [more, more, toggle]:
+        finger(0, "begin", (h - 1 - y, x))
+        finger(0, "end")
+    t.logs("turned by 90 degrees, a tap lands on what is shown there", "n 2, dim true")
+    t.sees("the screen is the headless render, turned clockwise", turn(want, 90))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+    t.start("over")
+    for x, y in [MORE, MORE, TOGGLE]:
+        finger(0, "begin", (W - 1 - x, H - 1 - y))
+        finger(0, "end")
+    t.logs("fbdev, upside down: taps land", "n 2, dim true")
+    t.sees("the screen is the headless render, upside down", turn(t.frames["pointed"], 180))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape from fbdev")
+
+
+def turn(picture, degrees):
+    """Clockwise."""
+    w, h, px = picture
+    rows = [[px[i:i + 3] for i in range(y * w * 3, (y + 1) * w * 3, 3)] for y in range(h)]
+    for _ in range(degrees // 90):
+        rows = [list(r) for r in zip(*rows[::-1])]
+    return len(rows[0]), len(rows), b"".join(b"".join(r) for r in rows)
+
+
+def old_card(t):
+    """No DRM at all, only a driver of the old kind, with 16 bits a pixel."""
+    size = (1024, 768)
+    bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+    def coarse(picture, dither):
+        """The five, six and five bits that such a screen keeps."""
+        w, h, px = picture
+        add = [(b >> 1, b >> 2, b >> 1) if dither else (0, 0, 0) for b in bayer]
+        out = bytearray()
+        for y in range(h):
+            for c, cut in enumerate((248, 252, 248)):
+                for x in range(4):
+                    more = add[(y & 3) * 4 + x][c]
+                    row = px[(y * w + x) * 3 + c:(y + 1) * w * 3:12]
+                    out += bytes(min(v + more, 255) & cut for v in row)
+        return bytes(out)
+
+    def sees(what, *events):
+        want, end = coarse(render("old_card", *events, size=size), True), time.time() + 10
+        while True:
+            now = t.g.shot(re.sub(r"\W+", "-", what))
+            ok = now[:2] == size and coarse(now, False) == want
+            if ok or time.time() > end:
+                return t.check(what, ok)
+            time.sleep(0.3)
+
+    got = t.g.sh("ls /dev/dri 2>&1; cat /proc/fb; outputs /dev/fb0").strip()
+    t.say("     " + got.replace("\n", "\n     "))
+    t.check("this guest has no DRM", "card0" not in got and "RGB565" in got)
+    t.start("ui")
+    sees("without the card it was told to use, the UI takes /dev/fb0; the screen is the headless render, dithered")
+    keys = ["tab", "tab", "enter", "enter", "tab", "enter"]
+    for k in keys:
+        t.g.press({"enter": "ret"}.get(k, k))
+    t.logs("keys", "n 2, dim true")
+    sees("partial repaints agree", *keys)
+    t.g.press("ctrl", "alt", "f2")
+    t.g.until("cat /sys/class/tty/tty0/active", "tty2", 10)
+    # Enough text to make the console scroll, which may move the visible part.
+    t.g.sh("i=0; while [ $i -lt 200 ]; do echo line $i > /dev/tty2; i=$((i+1)); done")
+    typed, _ = t.g.console("tty2")
+    t.check("another console works meanwhile", typed)
+    t.g.press("ctrl", "alt", "f1")
+    t.g.until("cat /sys/class/tty/tty0/active", "tty1", 10)
+    sees("back again, the UI is whole", *keys)
+    t.kill("KILL", "--child")
+    t.ended(1)
+    t.back("after SIGKILL to the UI")
 
 
 def switch(t):
@@ -564,8 +668,7 @@ def hw_agrees(t, what, state, *events, cursor=None, size=(W, H)):
     path = f"{t.g.dir}/state"
     with open(path, "w", newline="") as f:
         f.write(state)
-    with HEADLESS:
-        want = render(f"hwtest-{t.name}", path, *events, app="hwtest", size=size)
+    want = render(f"hwtest-{t.name}", path, *events, app="hwtest", size=size)
     t.sees(what, want, cursor)
 
 
@@ -664,18 +767,20 @@ LANES = {
              "inject-error.0.iotype=read,inject-error.0.errno=5,inject-error.0.sector=300000,if=none,id=bad", "virtio-blk-pci,drive=bad"],
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
+    turned: ["virtio-multitouch-pci"], old_card: [],
 }
 
 
-def direct(vmlinuz):
+def direct(vmlinuz, old=False):
     """Starts the kernel without firmware or boot loader."""
+    card = ["-vga", "cirrus"] if old else ["-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}"]
     return ["-machine", "pc,accel=tcg", "-m", "512", "-kernel", vmlinuz, "-initrd", f"{OUT}/initramfs",
-            "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1",
-            "-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}"]
+            "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1" + " old_card" * old, *card]
 
 
 def lane(vmlinuz, frames, checks):
-    t = Lane(Guest(checks.__name__, direct(vmlinuz), LANES[checks]), frames, checks.__name__)
+    old = checks is old_card
+    t = Lane(Guest(checks.__name__, direct(vmlinuz, old), LANES[checks]), frames, checks.__name__, not old)
     try:
         t.boot()
         checks(t)
@@ -697,12 +802,13 @@ def main():
         "start": render("start"),
         "pointed": render("pointed", more, more, toggle),
         "keyed": render("keyed", "tab", "tab", "enter", "enter", "enter", "backtab", "enter"),
+        "slid": render("slid", "tab", "tab", "enter", "enter", "enter", "backtab", "enter", "tab", "tab", "enter"),
         "twenty": render("twenty", "tab", "tab", *["enter"] * 20),
         "form": render("form", *FORM, app="widgets"),
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

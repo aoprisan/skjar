@@ -88,14 +88,26 @@ pub fn Surface.mix(mut s: Surface, x: i64, y: i64, color: u32, cov: u32) {
 
 priv const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 
-/// XRGB8888 to RGB565 with a 4x4 ordered dither.
+/// What a 4x4 ordered dither adds to four pixels in a row, the first of them at `x`, `y`: up to 7 for
+/// red and blue, up to 3 for green, which has a bit more.
+pub fn dither4(x: u64, y: u64) -> [u32; 4] {
+    let add: [u32; 4] = [0; 4]
+    for i in 0..4 {
+        let t = BAYER[(y & 3) * 4 + ((x + i) & 3)]
+        add[i] = ((t >> 1) << 16) | ((t >> 2) << 8) | (t >> 1)
+    }
+    add
+}
+
+/// XRGB8888 to RGB565 after adding `add` to all three channels at once; each stops at 255.
 @inline @overflow(wrap)
-pub fn to_565(p: u32, x: u64, y: u64) -> u16 {
-    let t = BAYER[(y & 3) * 4 + (x & 3)]
-    let r = std.num.min(((p >> 16) & 255) + (t >> 1), 255)
-    let g = std.num.min(((p >> 8) & 255) + (t >> 2), 255)
-    let b = std.num.min((p & 255) + (t >> 1), 255)
-    (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)).to_u16()
+pub fn pack_565(p: u32, add: u32) -> u16 {
+    let low = (p & 0x7f7f7f) + add
+    let high = p & 0x808080
+    // Both had the top bit, so the channel went past 255: fill it.
+    let over = low & high
+    let v = low | high | ((over << 1) - (over >> 7))
+    (((v >> 8) & 0xf800) | ((v >> 5) & 0x07e0) | ((v >> 3) & 0x001f)).to_u16()
 }
 
 /// Straight RGBA bytes, for PNG snapshots.

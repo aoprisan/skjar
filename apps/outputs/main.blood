@@ -1,10 +1,16 @@
 /// Prints a card's connectors, modes and CRTCs, and what skjar would choose. Sets nothing.
-/// `outputs [CARD]`, by default `/dev/dri/card0`.
+/// `outputs [CARD]`, by default `/dev/dri/card0`. CARD may be an fbdev such as `/dev/fb0`.
 namespace outputs
 
 fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fails { skjar.ScreenError } {
     let card = skjar.open_card(path)?
     let fd = card.borrow().raw_fd()
+    if skjar.is_fbdev(path) {
+        let shape = try skjar.FbShape.ask(fd)
+        let _ = (try std.os.close(move card)).is_ok()
+        let s = shape?
+        return "$path\n  ${s.w}x${s.h}, ${if s.rgb565 { "RGB565" } else { "XRGB8888" }}, ${s.stride} bytes a row\n"
+    }
     let found = try skjar.Card.scan(fd)
     let out = "$path\n"
     if found is .Ok(c) {

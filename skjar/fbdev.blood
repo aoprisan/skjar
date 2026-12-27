@@ -1,0 +1,56 @@
+/// The older kind of display, `/dev/fb0`: one buffer that is always showing, so no flips and no
+/// vertical sync. For machines whose graphics driver has no DRM.
+namespace skjar
+
+/// What the kernel says about the memory behind the screen.
+@derive(Copy, Eq, Show)
+pub struct FbShape {
+    pub w: u64, pub h: u64, pub stride: u64, pub rgb565: bool
+    /// Bytes to map, and where in them the first visible pixel is.
+    pub bytes: u64, pub skip: u64
+}
+
+/// Asks only; sets nothing.
+pub fn FbShape.ask(fd: i32) -> FbShape needs { Kernel } fails { ScreenError } {
+    let v = FbVar {}
+    let _ = Kernel.fb_var(fd, FBIOGET_VSCREENINFO, mut v) catch { std.os.Errno { code } => fail ScreenError { what: .List, code } }
+    let f = FbFix {}
+    let _ = Kernel.fb_fix(fd, FBIOGET_FSCREENINFO, mut f) catch { std.os.Errno { code } => fail ScreenError { what: .List, code } }
+    FbShape.of(v, f) ?? { fail ScreenError { what: .Format, code: 0 } }
+}
+
+/// `.None` for pixels that are neither XRGB8888 nor RGB565, and for numbers that contradict each other.
+pub fn FbShape.of(v: FbVar, f: FbFix) -> Option<FbShape> {
+    // Packed pixels in true colour. A palette, or bits spread over planes, would need another copy-out.
+    if f.kind != 0 || f.visual != 2 || v.grayscale != 0 { return .None }
+    let at = (v.red.offset, v.green.offset, v.blue.offset)
+    let long = (v.red.length, v.green.length, v.blue.length)
+    let rgb565 = v.bits == 16
+    if rgb565 && (at != (11, 5, 0) || long != (5, 6, 5)) { return .None }
+    if !rgb565 && (v.bits != 32 || at != (16, 8, 0) || long != (8, 8, 8)) { return .None }
+    let size: u64 = if rgb565 { 2 } else { 4 }
+    // Far past any panel, and small enough that nothing below overflows.
+    let most: u32 = 1 << 20
+    if v.xoffset > most || v.yoffset > most || f.line_length > most { return .None }
+    let w = v.xres.to_u64()
+    let h = v.yres.to_u64()
+    let stride = f.line_length.to_u64()
+    let x = v.xoffset.to_u64()
+    // The mapping starts at a page, the pixels perhaps later.
+    let lead = f.smem_start & 4095
+    let skip = lead + v.yoffset.to_u64() * stride + x * size
+    let bytes = lead + f.smem_len.to_u64()
+    if w == 0 || h == 0 || w > 32767 || h > 32767 || (x + w) * size > stride { return .None }
+    if skip + (h - 1) * stride + w * size > bytes { return .None }
+    .Some(FbShape { w, h, stride, rgb565, bytes, skip })
+}
+
+priv fn start_fb(fd: i32) -> Started needs { Kernel } fails { ScreenError } {
+    let s = FbShape.ask(fd)?
+    let map = Scanout.map_part(fd, s.bytes, s.skip, s.stride) catch { std.os.Errno { code } => fail ScreenError { what: .Buffer, code } }
+    let mode = ModeInfo { hdisplay: s.w.to_u16(), vdisplay: s.h.to_u16() }
+    Started {
+        even: Buffer { fb: 0, handle: 0, map: move map }, odd: Buffer { fb: 0, handle: 0, map: Scanout.nothing() }
+        at: Choice { output: 0, crtc: 0, mode }, direct: .Some(s)
+    }
+}

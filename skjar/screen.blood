@@ -27,9 +27,10 @@ priv const OTHER: u64 = 3
 /// Device `i` has token `DEVICES + i`.
 priv const DEVICES: u64 = 4
 
-/// Takes the console on `tty` and the first usable output of `card`. A failure here can leave the
+/// Takes the console on `tty` and the first usable output of `card`, or `/dev/fb0` if there is no such
+/// card. `turn` is how the picture must be turned to stand upright. A failure here can leave the
 /// console taken; the parent gives it back.
-pub fn Screen.open(card: str, tty: i32) -> Screen
+pub fn Screen.open(card: str, tty: i32, turn: Turn = .None) -> Screen
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
@@ -37,10 +38,10 @@ pub fn Screen.open(card: str, tty: i32) -> Screen
     let devices = Device.open_all()
     if devices.is_empty() { fail ScreenError { what: .NoInput, code: 0 } }
     let watch = std.sys.Signals.open([.Usr1, .Usr2]) catch { std.sys.IoError { .. } => fail ScreenError { what: .Loop, code: 0 } }
-    match move (try start_screen(card, tty, watch)) {
+    match move (try start_screen(card, tty, turn, watch)) {
         .Ok(got) => {
             let (display, poll) = move got
-            let seat = Seat.new(display.width().to_i64(), display.height().to_i64())
+            let seat = Seat.new(display.width().to_i64(), display.height().to_i64(), turn)
             let s = Screen {
                 display: move display, tty, devices: move devices, poll: move poll, watch: move watch, seat
                 plugs: watch_plugs(), other: -1, news: false, away: false, blank: true, drawn: .None
@@ -56,7 +57,7 @@ pub fn Screen.open(card: str, tty: i32) -> Screen
     }
 }
 
-priv fn start_screen(card: str, tty: i32, watch: std.sys.SignalWatcher) -> (Display, std.sys.Poller)
+priv fn start_screen(card: str, tty: i32, turn: Turn, watch: std.sys.SignalWatcher) -> (Display, std.sys.Poller)
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
@@ -64,7 +65,8 @@ priv fn start_screen(card: str, tty: i32, watch: std.sys.SignalWatcher) -> (Disp
     seize(tty) catch { std.os.Errno { code } => fail ScreenError { what: .Console, code } }
     let wake = std.sys.Signals.poll_fd(watch) ?? { fail ScreenError { what: .Loop, code: 0 } }
     hear(mut poll, wake.raw_fd(), SIGNALS)?
-    let display = Display.open(card)?
+    let display = Display.open_any(card, turn)?
+    if !display.has_flips() { return (move display, move poll) }
     match (try hear(mut poll, display.fd(), CARD)) {
         .Ok(_) => (move display, move poll)
         .Err(e) => { display.close(); fail e }

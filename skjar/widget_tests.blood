@@ -20,10 +20,10 @@ priv fn form(s: Form, mut v: View<Said>) {
     }
 }
 
-priv fn show_form(mut u: Ui<Said>, s: Form) -> Damage {
+priv fn show_form(mut u: Ui<Said>, s: Form, now: Option<u64> = .None) -> Damage {
     let v = View.new<Said>()
     form(s, mut v)
-    u.show(move v)
+    u.show(move v, now)
 }
 
 priv fn show_bare(mut u: Ui<Said>, draw: (mut View<Said>) -> ()) {
@@ -234,6 +234,7 @@ test "after any events, partial repaints equal one full repaint" {
         verify.property(seed: 4, trials: 40) { mut t =>
             let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
             let s = Form {}
+            let now: Option<u64> = .None
             for _ in 0..25 {
                 // Sometimes several events come before a frame.
                 for _ in 0..t.uint_span(1, 3) {
@@ -249,11 +250,13 @@ test "after any events, partial repaints equal one full repaint" {
                     }
                     if u.event(e) is .Some(m) { apply(mut s, m) }
                 }
-                let _ = show_form(mut u, s)
+                // Mostly in the middle of a glide.
+                now = if t.uint_span(0, 5) == 0 { .None } else { .Some((now ?? 0) + t.uint_span(0, 120) * MS) }
+                let _ = show_form(mut u, s, now)
             }
             let partial = u.surface.px.clone()
             u.repaint()
-            let _ = show_form(mut u, s)
+            let _ = show_form(mut u, s, now)
             u.surface.px == partial
         }
     }
@@ -289,5 +292,80 @@ test "goldens" {
         if !golden("checks", ["tab"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.checks("a", ["Focused", "Off", "On"], [true, false, true], { at => .Ticked { at } }) } })? { bad.push("checks") }
         if !golden("groups", [], { mut v => v.col("r", Box { pad: 10, gap: 10 }) { mut v => v.row("a", Box { w: .Fill, h: .Fill, bg: .Some(0x222733), radius: 12, pad: 8, gap: 8 }) { mut v => v.col("b", Box { w: .Fill, h: .Fill, bg: .Some(0x4c8dff) }) { _ => }; v.col("c", Box { w: .Fill, h: .Px { n: 20 }, bg: .Some(0x4c8dff) }) { _ => } }; v.row("d", Box { w: .Px { n: 60 }, h: .Px { n: 30 }, bg: .Some(0x3a404e), radius: 15 }) { _ => } } })? { bad.push("groups") }
         assert bad == Vec<str>.new()
+    }
+}
+
+priv fn moving(on: bool, value: i64, mut v: View<Said>) {
+    v.col("r", Box { pad: 20, gap: 12 }) { mut v =>
+        v.toggle("t", on, .Go)
+        v.progress("p", .Fill, value, 100)
+    }
+}
+
+priv fn show_moving(mut u: Ui<Said>, on: bool, value: i64, now: Option<u64>) -> Damage {
+    let v = View.new<Said>()
+    moving(on, value, mut v)
+    u.show(move v, now)
+}
+
+const MS: u64 = 1_000_000
+
+test "a toggle and a bar glide: without jumps, only forward, and end exactly where a jump would" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(220, 140, inter()?)
+        let _ = show_moving(mut u, false, 0, .Some(5 * MS))
+        assert !u.is_moving()
+        let start = u.surface.px.clone()
+        let _ = show_moving(mut u, true, 80, .Some(10 * MS))
+        // Nothing has moved yet, but it is about to.
+        assert u.is_moving() && u.surface.px == start
+        let knob: i64 = 0
+        let bar: i64 = 0
+        let frames: u64 = 0
+        let t = 10 * MS
+        while u.is_moving() {
+            t += 16 * MS
+            frames += 1
+            let d = show_moving(mut u, true, 80, .Some(t))
+            assert !d.is_empty()
+            let .Some(ti) = find_node(u, .Some("t")) else { assert false; return }
+            let .Some(pi) = find_node(u, .Some("p")) else { assert false; return }
+            let k = u.along(ti, 26, 26)
+            let b = u.along(pi, 180, 144)
+            assert k >= knob && k - knob <= 12 && b >= bar && b - bar <= 60
+            knob = k
+            bar = b
+            // However much is asked for, a frame in between is the same picture.
+            let partial = u.surface.px.clone()
+            u.repaint()
+            let _ = show_moving(mut u, true, 80, .Some(t))
+            assert u.surface.px == partial
+        }
+        assert frames > 10 && frames < 100
+        let jump = Ui.new<Said>(220, 140, inter()?)
+        let _ = show_moving(mut jump, true, 80, .None)
+        assert u.surface.px == jump.surface.px
+        assert show_moving(mut u, true, 80, .Some(t + MS)).is_empty()
+    }
+}
+
+test "turned round half way, a glide goes back from where it is; without the time, or gone, it is over" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(220, 140, inter()?)
+        let _ = show_moving(mut u, false, 0, .Some(0))
+        let _ = show_moving(mut u, true, 100, .Some(0))
+        let _ = show_moving(mut u, true, 100, .Some(60 * MS))
+        let half = u.surface.px.clone()
+        let _ = show_moving(mut u, false, 100, .Some(60 * MS))
+        assert u.is_moving() && u.surface.px == half
+        // A clock that runs backwards is no reason to trap.
+        let _ = show_moving(mut u, false, 100, .Some(0))
+        let _ = show_moving(mut u, false, 100, .None)
+        let jump = Ui.new<Said>(220, 140, inter()?)
+        let _ = show_moving(mut jump, false, 100, .None)
+        assert !u.is_moving() && u.surface.px == jump.surface.px
+        let _ = show_moving(mut u, true, 0, .Some(0))
+        let _ = u.show(View.new<Said>(), .Some(MS))
+        assert !u.is_moving()
     }
 }

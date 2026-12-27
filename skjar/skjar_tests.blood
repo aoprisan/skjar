@@ -36,6 +36,8 @@ test "abi sizes match tools/abi.c" {
     assert std.mem.size_of<GetEncoder>() == 20
     assert std.mem.size_of<PageFlip>() == 24
     assert std.mem.size_of<PollFd>() == 8
+    assert std.mem.size_of<FbVar>() == 160
+    assert std.mem.size_of<FbFix>() == 80
     assert std.mem.size_of<PollPair>() == 16
     assert std.mem.size_of<InputEvent>() == 24
     assert std.mem.size_of<AbsInfo>() == 24
@@ -132,9 +134,103 @@ test "blend ends are exact; dither keeps black and white" {
     assert blend(0x112233, 0xabcdef, 0) == 0x112233
     assert blend(0x112233, 0xabcdef, 255) == 0xabcdef
     for y in 0..4 { for x in 0..4 {
-        assert to_565(0xffffff, x, y) == 0xffff
-        assert to_565(0, x, y) == 0
+        assert pack_565(0xffffff, dither4(x, y)[0]) == 0xffff
+        assert pack_565(0, dither4(x, y)[0]) == 0
     } }
+}
+
+/// The dither spelled out, one channel at a time.
+priv fn slow_565(p: u32, x: u64, y: u64) -> u16 {
+    let t = [0u32, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5][(y % 4) * 4 + x % 4]
+    let r = std.num.min((p >> 16) % 256 + t / 2, 255) / 8
+    let g = std.num.min((p >> 8) % 256 + t / 4, 255) / 4
+    let b = std.num.min(p % 256 + t / 2, 255) / 8
+    (r * 2048 + g * 32 + b).to_u16()
+}
+
+/// Different in every pixel, with all channel values.
+priv fn noise(w: u64, h: u64) -> Surface {
+    let s = Surface.new(w, h)
+    for i in 0..w * h { s.px[i] = (i.to_u32().wrapping_mul(2_654_435_761) >> 7) & 0xffffff }
+    s
+}
+
+test "a box copied out turned, dithered or both lands where one pixel at a time would put it, and nowhere else" {
+    provide { Kernel, std.Unsafe } {
+        let fd = Kernel.memfd_create(c"t", 0)?
+        let _ = Kernel.ftruncate(fd, 65536)?
+        verify.property(seed: 5, trials: 300) { mut t =>
+            let src = noise(t.uint_span(1, 45), t.uint_span(1, 45))
+            let turn = Turn.of_degrees(t.uint_span(0, 3) * 90) ?? .None
+            let rgb565 = t.uint_span(0, 1) == 1
+            let size: u64 = if rgb565 { 2 } else { 4 }
+            let (w, h) = turn.size(src.w.to_i64(), src.h.to_i64())
+            // Room beside and above the picture, as an fbdev may have.
+            let stride = w.to_u64() * size + t.uint_span(0, 4) * 4
+            let skip = t.uint_span(0, 3) * stride + (stride - w.to_u64() * size)
+            let box = IRect { x: t.uint_span(0, 50).to_i64() - 5, y: t.uint_span(0, 50).to_i64() - 5, w: t.uint_span(0, 50).to_i64(), h: t.uint_span(0, 50).to_i64() }
+            let bytes = skip + (h.to_u64() - 1) * stride + w.to_u64() * size
+            let all = std.ffi.MutPtr.from_raw<u8>(Kernel.mmap(0, 65536, 3, 1, fd, 0))
+            for i in 0..65536u64 { all.write_at(i, 0xa5) }
+            let out = Scanout.map_part(fd, bytes, skip, stride) catch { std.os.Errno { .. } => return false }
+            out.present(src, box, rgb565, turn)
+            let _ = (try out.close()).is_ok()
+            let want = Vec.filled<u8>(65536, 0xa5)
+            let c = box.clip(src.bounds())
+            for y in c.y..c.y + c.h { for x in c.x..c.x + c.w {
+                let (px, py) = turn.place(src.w.to_i64(), src.h.to_i64(), x, y)
+                let p = src.px[(y * src.w.to_i64() + x).to_u64()]
+                let v = if rgb565 { slow_565(p, px.to_u64(), py.to_u64()).to_u32() } else { p }
+                for k in 0..size { want[skip + py.to_u64() * stride + px.to_u64() * size + k] = (v >> (8 * k.to_u32())).to_u8() }
+            } }
+            let same = true
+            for i in 0..65536u64 { if all.read_at(i) != want[i] { same = false } }
+            let _ = (try Kernel.munmap(all.raw(), 65536)).is_ok()
+            same
+        }
+    }
+}
+
+test "undoing a turn gives every point back, and boxes turn like their points" {
+    for d in [0u64, 90, 180, 270] {
+        let .Some(t) = Turn.of_degrees(d) else { assert false; return }
+        let (w, h) = t.size(5, 3)
+        for y in 0i64..3 { for x in 0i64..5 {
+            let p = t.place(5, 3, x, y)
+            assert p.0 >= 0 && p.1 >= 0 && p.0 < w && p.1 < h
+            assert t.undo().place(w, h, p.0, p.1) == (x, y)
+            assert t.place_box(5, 3, IRect { x, y, w: 1, h: 1 }) == IRect { x: p.0, y: p.1, w: 1, h: 1 }
+        } }
+    }
+    // Clockwise: the picture's top left goes to the panel's top right.
+    assert Turn.Right.place(5, 3, 0, 0) == (2, 0)
+    assert Turn.Right.place_box(5, 3, IRect { x: 0, y: 0, w: 5, h: 1 }) == IRect { x: 2, y: 0, w: 1, h: 5 }
+    assert Turn.of_degrees(45).is_none()
+}
+
+priv fn fb_pair() -> (FbVar, FbFix) {
+    let v = FbVar {
+        xres: 640, yres: 480, xres_virtual: 640, yres_virtual: 960, yoffset: 480, bits: 16
+        red: FbBits { offset: 11, length: 5 }, green: FbBits { offset: 5, length: 6 }, blue: FbBits { offset: 0, length: 5 }
+    }
+    (v, FbFix { smem_start: 0xe000_0010, smem_len: 1280 * 960, visual: 2, line_length: 1280 })
+}
+
+test "an fbdev is taken only if its numbers fit together" {
+    let (v, f) = fb_pair()
+    assert FbShape.of(v, f) == .Some(FbShape { w: 640, h: 480, stride: 1280, rgb565: true, bytes: 1280 * 960 + 16, skip: 1280 * 480 + 16 })
+    let c = FbBits { length: 8 }
+    let x = FbVar { bits: 32, yoffset: 0, red: FbBits { offset: 16, ..c }, green: FbBits { offset: 8, ..c }, blue: c, ..v }
+    assert FbShape.of(x, FbFix { line_length: 2560, ..f }) is .Some(FbShape { rgb565: false, .. })
+    assert FbShape.of(x, f).is_none() // rows too short for the pixels
+    assert FbShape.of(FbVar { yoffset: 481, ..v }, f).is_none() // ends past the memory
+    assert FbShape.of(FbVar { xres: 0, ..v }, f).is_none()
+    assert FbShape.of(FbVar { bits: 8, ..v }, f).is_none()
+    assert FbShape.of(FbVar { blue: v.red, red: v.blue, ..v }, f).is_none() // BGR
+    assert FbShape.of(v, FbFix { visual: 3, ..f }).is_none() // a palette
+    let most = std.u32.MAX
+    assert FbShape.of(FbVar { yoffset: most, xoffset: most, ..v }, FbFix { line_length: most, smem_len: most, ..f }).is_none()
+    for (path, is) in [("/dev/fb0", true), ("/dev/graphics/fb1", true), ("/dev/dri/card0", false), ("/fb/card0", false)] { assert is_fbdev(path) == is }
 }
 
 test "drawing off every edge is clipped" {
