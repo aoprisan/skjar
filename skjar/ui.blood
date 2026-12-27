@@ -46,7 +46,7 @@ namespace skjar
     Edit { edit: Edit }
 }
 
-@derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, WordLeft, WordRight }
+@derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, WordLeft, WordRight, Top, Bottom }
 
 @derive(Copy, Eq, Show) pub enum Edit { All, Cut, Copy, Paste }
 
@@ -90,7 +90,11 @@ pub struct Ui<Msg> {
     priv caret: u64
     /// The other end of what is selected in it, or the same place.
     priv anchor: u64
-    /// How many pixels of that text are hidden on the left.
+    /// The caret moved, so it must be brought into view.
+    priv seek: bool
+    /// Where in its line an area's caret was when Up or Down first moved it.
+    priv column: Option<i64>
+    /// How many pixels of an input's text are hidden on the left.
     priv slid: i64
     /// The press selects text. `on_word`: it began by selecting a word, and hasn't moved yet.
     priv selecting: bool, priv on_word: bool
@@ -140,7 +144,7 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move fonts: Fonts) -> Ui<Msg> {
         surface: move surface, theme: Theme {}, fonts: move fonts, face: move face, wanted: 100, given: 100, on_screen_keys: true, board: Board {}, finger: false, touched: false, down: false
         shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
-        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, slid: 0, selecting: false, on_word: false, clip: "", before: .None, stale: move stale, glides: Map.new()
+        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, seek: false, column: .None, slid: 0, selecting: false, on_word: false, clip: "", before: .None, stale: move stale, glides: Map.new()
         dropped: .None, mark: -1, opened: false, marked: false, layers: [], notes: Map.new(), outside: false
     }
 }
@@ -263,7 +267,7 @@ priv fn Ui.settle<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, now: Option<u64>) {
 priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut damage: Damage) -> (IRect, IRect) {
     let field: Option<u64> = .None
     if u.board.open && u.focus is .Some(k) {
-        for i in 0..v.nodes.len() { if v.nodes[i].kind == .Input && v.nodes[i].key == k { field = .Some(i) } }
+        for i in 0..v.nodes.len() { if v.nodes[i].edits() && v.nodes[i].key == k { field = .Some(i) } }
     }
     let was = u.board.at
     u.board.at = if field.is_some() { .Some(board_area(area, u.face.scale)) } else { .None }
@@ -280,6 +284,13 @@ priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut dam
         v.layout(u.face, area)
         return (area, area)
     }
+    let lines = v.nodes[i].kind == .Area
+    if lines != u.board.lines {
+        if u.board.fan is .Some(f) { damage.add(f.strip(board, u.face.scale)) }
+        u.board.lines = lines
+        u.board.fan = .None
+        damage.add(board)
+    }
     let room = IRect { h: board.y - area.y, ..area }
     let over = v.pop_of(i).is_some()
     if v.scrolls(i) {
@@ -289,8 +300,15 @@ priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut dam
     } else {
         // Nothing around it scrolls, so the page moves up as a whole, as far as it must.
         v.layout(u.face, area, .Some(room))
+        if lines && !over && v.nodes[i].look.h == .Fill {
+            // One that fills what is left gives way instead, unless little would remain of it.
+            v.layout(u.face, room, .Some(room))
+            if v.nodes[i].rect.h < 2 * u.face.body.height() + 2 * u.face.px(PAD) { v.layout(u.face, area, .Some(room)) }
+        }
         let low = v.nodes[i].rect.y + v.nodes[i].rect.h + u.face.px(AROUND)
         let lift = std.num.clamp(low - (room.y + room.h), 0, board.h)
+        // Of an area that is higher than that, the caret's line stays.
+        if lines { lift = std.num.min(lift, std.num.max(u.caret_line(v.nodes[i]).y - u.face.px(AROUND) - room.y, 0)) }
         for k in 0..v.nodes[0].end { v.nodes[k].rect.y -= lift }
     }
     u.board.fresh = false
@@ -329,7 +347,12 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     for i in 0..v.nodes.len() {
         let moved = false
         if i > 1 && v.nodes[i - 2].pop == .Menu { u.show_mark(v.nodes[i]) }
-        if v.nodes[i].kind == .List || v.nodes[i].kind == .Scroll {
+        if v.nodes[i].kind == .Area && u.focus == .Some(v.nodes[i].key.clone()) && find_node(u, u.focus) is .Some(j) {
+            // Of another size, it may have lost the caret's line.
+            let (a, b) = (u.shown.nodes[j].rect, v.nodes[i].rect)
+            if a.w != b.w || a.h != b.h { u.aim(v.nodes[i].key, end_of(v.nodes[i], u.face), u.caret_goal(v.nodes[i])) }
+        }
+        if v.nodes[i].kind == .List || v.nodes[i].kind == .Scroll || v.nodes[i].kind == .Area {
             moved = u.step_roll(v.nodes[i].key, end_of(v.nodes[i], u.face), now)
             if v.nodes[i].kind == .Scroll { v.nodes[i].value = roll_by(u, v.nodes[i].key).at }
         }
@@ -369,7 +392,7 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
         let n = u.shown.nodes[i].text.len()
         // An edit the program refused leaves the caret where it was.
         if before is .Some(b) && b.0 == u.shown.nodes[i].text { u.caret = b.1; u.anchor = b.2 }
-        if u.shown.nodes[i].kind == .Input {
+        if u.shown.nodes[i].edits() {
             u.caret = u.shown.nodes[i].text.floor_char_boundary(std.num.min(u.caret, n))
             u.anchor = u.shown.nodes[i].text.floor_char_boundary(std.num.min(u.anchor, n))
         }
@@ -468,8 +491,13 @@ priv fn hit<Msg>(u: Ui<Msg>, x: i64, y: i64) -> Option<u64> {
 /// Takes one event and returns the message it causes. Several may come before the next `show`, so
 /// widgets with a value change the shown one at once: each event builds on the one before.
 pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
+    u.seek = false
     let msg = u.handle(e)
     if u.follow() && find_node(u, u.focus) is .Some(i) { u.touch(i) }
+    if u.seek && find_node(u, u.focus) is .Some(i) && u.shown.nodes[i].kind == .Area {
+        let to = u.caret_goal(u.shown.nodes[i])
+        if to != roll_of(u, i).goal { u.head_for(i, to) }
+    }
     msg
 }
 
@@ -485,7 +513,7 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Move { x, y } => {
             if u.board.presses[0].on { u.key_under(0, x, y); return .None }
             if find_node(u, u.pressed) is .Some(i) && u.shown.nodes[i].kind == .Slider { return u.slide(i, u.value_at(i, x)) }
-            if u.selecting { u.stretch(x); return .None }
+            if u.selecting { u.stretch(x, y); return .None }
             let .Some(i) = find_node(u, u.held) else { return .None }
             if u.on_bar { u.pull_bar(i, y); return .None }
             let by = y - u.from.1
@@ -522,8 +550,8 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             if u.board.open && hit(u, x, y) != find_node(u, u.focus) { u.unfocus() }
             let .Some(i) = hit(u, x, y) else { return .None }
             if !(was is .Some(k) && k == u.shown.nodes[i].key) { return .None }
-            if u.shown.nodes[i].kind == .Input && u.waits() {
-                let at = u.caret_at(i, x)
+            if u.shown.nodes[i].edits() && u.waits() {
+                let at = u.caret_at(i, x, y)
                 u.set_focus(i)
                 u.put_caret(at)
                 u.board.open = true
@@ -572,19 +600,21 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         }
         .Tab => { u.dropped = .None; u.step_focus(true); .None }
         .BackTab => { u.dropped = .None; u.step_focus(false); .None }
-        .Activate => if u.dropped.is_some() { u.choose(u.mark) } else if find_node(u, u.focus) is .Some(i) { u.use_it(i) } else { .None }
+        .Activate => if u.dropped.is_some() { u.choose(u.mark) } else if find_node(u, u.focus) is .Some(i) { if u.shown.nodes[i].kind == .Area { u.new_line(i) } else { u.use_it(i) } } else { .None }
         .Char { c, again } => {
             if u.dropped.is_some() { return if c == 32 && !again { u.choose(u.mark) } else { .None } }
             let .Some(i) = find_node(u, u.focus) else { return .None }
-            if u.shown.nodes[i].kind == .Input { u.reveal(i); return u.insert(i, typed(c)) }
+            if u.shown.nodes[i].edits() { u.reveal(i); return u.insert(i, typed(c)) }
             if c == 32 && !again { u.use_it(i) } else { .None }
         }
         .Key { key } => {
             if u.dropped.is_some() { u.move_mark(key); return .None }
             let .Some(i) = find_node(u, u.focus) else { u.page_key(.None, key); return .None }
             let kind = u.shown.nodes[i].kind
+            // Only an area makes a difference between its text's ends and a line's.
+            let key = if kind == .Area { key } else { match key { .Top => Key.Home, .Bottom => Key.End, _ => key } }
             let along = key == .Up || key == .Down || key == .PageUp || key == .PageDown
-            if (kind == .Input && along) || (kind != .Input && kind != .Slider && kind != .List) {
+            if (kind == .Input && along) || (kind != .Input && kind != .Area && kind != .Slider && kind != .List) {
                 u.page_key(.Some(i), key)
                 return .None
             }
@@ -598,14 +628,14 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Select { key } => {
             let i = find_node(u, u.focus)
             let along = key == .Up || key == .Down || key == .PageUp || key == .PageDown
-            if u.dropped.is_some() || along || !(i is .Some(k) && u.shown.nodes[k].kind == .Input) { return u.handle(.Key { key }) }
+            if u.dropped.is_some() || !(i is .Some(k) && (u.shown.nodes[k].kind == .Area || (u.shown.nodes[k].kind == .Input && !along))) { return u.handle(.Key { key }) }
             u.reveal(i ?? 0)
             u.move_caret(i ?? 0, key, true)
             .None
         }
         .Edit { edit } => {
             let .Some(i) = find_node(u, u.focus) else { return .None }
-            if u.dropped.is_some() || u.shown.nodes[i].kind != .Input { return .None }
+            if u.dropped.is_some() || !u.shown.nodes[i].edits() { return .None }
             u.reveal(i)
             u.edit(i, edit)
         }
@@ -639,11 +669,11 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     if u.outside { return .None }
     let at = hit(u, x, y)
     // A tap moves focus only into and out of inputs: elsewhere a ring would just be noise.
-    if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].kind == .Input && at != .Some(f) && !u.board.open {
+    if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].edits() && at != .Some(f) && !u.board.open {
         u.unfocus()
     }
     // A finger scrolls the page from an input, too, but a mouse has a wheel for that.
-    let selects = at is .Some(i) && u.shown.nodes[i].kind == .Input && !u.touched && (!u.board.open || find_node(u, u.focus) == .Some(i))
+    let selects = at is .Some(i) && u.shown.nodes[i].edits() && !u.touched && (!u.board.open || find_node(u, u.focus) == .Some(i))
     let keeps = selects || (at is .Some(i) && u.shown.nodes[i].kind == .Slider)
     // One that still rolls comes first, whatever has come under the finger meanwhile.
     let rolling = free_at(u, x, y)
@@ -655,22 +685,18 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     }
     let .Some(i) = at else { return .None }
     u.pressed = .Some(u.shown.nodes[i].key.clone())
-    match u.shown.nodes[i].kind {
-        .Slider => u.slide(i, u.value_at(i, x))
-        .Input => {
-            // The page moves once a keyboard is up, and must not before the finger lifts.
-            if selects || !u.waits() {
-                let at = u.caret_at(i, x)
-                u.set_focus(i)
-                u.put_caret(at)
-            }
-            u.selecting = selects
-            u.on_word = selects && twice
-            if u.on_word { u.select_word(i, x) }
-            .None
-        }
-        _ => .None
+    if u.shown.nodes[i].kind == .Slider { return u.slide(i, u.value_at(i, x)) }
+    if !u.shown.nodes[i].edits() { return .None }
+    // The page moves once a keyboard is up, and must not before the finger lifts.
+    if selects || !u.waits() {
+        let at = u.caret_at(i, x, y)
+        u.set_focus(i)
+        u.put_caret(at)
     }
+    u.selecting = selects
+    u.on_word = selects && twice
+    if u.on_word { u.select_word(i, x, y) }
+    .None
 }
 
 priv fn Ui.cancel<Msg>(mut u: Ui<Msg>) {
@@ -741,12 +767,12 @@ priv fn Ui.show_mark<Msg>(mut u: Ui<Msg>, list: Node<Msg>) {
     u.marked = false
 }
 
-priv fn Ui.unfocus<Msg>(mut u: Ui<Msg>) {
+fn Ui.unfocus<Msg>(mut u: Ui<Msg>) {
     if find_node(u, u.focus) is .Some(f) { u.touch(f) }
     u.focus = .None
 }
 
-priv fn Ui.set_focus<Msg>(mut u: Ui<Msg>, i: u64) {
+fn Ui.set_focus<Msg>(mut u: Ui<Msg>, i: u64) {
     if find_node(u, u.focus) is .Some(was) { u.touch(was) }
     if find_node(u, u.focus) != .Some(i) { u.slid = 0 }
     u.touch(i)
@@ -763,6 +789,8 @@ priv fn reveals<Msg>(u: Ui<Msg>, v: View<Msg>, i: u64) -> Vec<(u64, i64)> {
     let c = i
     let part = v.nodes[i].rect
     let inner: Option<IRect> = .None
+    // Of an area that isn't whole in view, the line with the caret matters.
+    if v.nodes[i].kind == .Area && u.focus == .Some(v.nodes[i].key.clone()) { inner = .Some(part); part = u.caret_line(v.nodes[i]) }
     loop {
         let .Some(p) = v.above(c) else { break }
         c = p
@@ -915,7 +943,7 @@ priv fn Ui.key_held<Msg: std.Clone>(mut u: Ui<Msg>, ms: u64) -> Option<Msg> {
 
 priv fn Ui.board_key<Msg: std.Clone>(mut u: Ui<Msg>, key: Key) -> Option<Msg> {
     let .Some(i) = find_node(u, u.focus) else { return .None }
-    if u.shown.nodes[i].kind != .Input { return .None }
+    if !u.shown.nodes[i].edits() { return .None }
     u.reveal(i)
     if key != .Backspace && u.board.mark { u.move_caret(i, key, true); return .None }
     u.input_key(i, key)
@@ -936,7 +964,7 @@ priv fn Ui.strike<Msg: std.Clone>(mut u: Ui<Msg>, which: u64) -> Option<Msg> {
     let (Option.Some(r), Option.Some(i)) = (u.board.at, find_node(u, u.focus)) else { return .None }
     if p.over is .Some(k) { chosen = .Some(u.board.caps(r, u.face.scale)[k].tap) }
     let .Some(tap) = chosen else { return .None }
-    if u.shown.nodes[i].kind != .Input { return .None }
+    if !u.shown.nodes[i].edits() { return .None }
     match tap {
         .Type { c } => {
             if u.board.page == 0 && u.board.shift == .Once && c > 64 { u.board.shift = .Off; u.stale.add(r) }
@@ -951,6 +979,7 @@ priv fn Ui.strike<Msg: std.Clone>(mut u: Ui<Msg>, which: u64) -> Option<Msg> {
             u.reveal(i)
             return u.edit(i, edit)
         }
+        .Enter => return if u.shown.nodes[i].kind == .Area { u.new_line(i) } else { .None }
         .Mark => u.board.mark = !u.board.mark
         .Shift => u.board.shift = match u.board.shift { .Off => .Once, .Once => .Lock, .Lock => .Off }
         .Page { to } => u.turn_page(to)
@@ -1033,6 +1062,7 @@ priv fn end_of<Msg>(n: Node<Msg>, face: Face) -> i64 {
     match n.kind {
         .List => std.num.max(n.items.len().to_i64() * row_height(face) - (n.rect.h - 2 * face.px(EDGE)), 0)
         .Scroll => std.num.max(n.max - n.rect.h, 0)
+        .Area => std.num.max(n.lines.len().to_i64() * face.body.height() - (n.rect.h - 2 * face.px(PAD)), 0)
         _ => 0
     }
 }
@@ -1047,7 +1077,7 @@ priv fn Ui.scroll_to<Msg>(mut u: Ui<Msg>, i: u64, to: i64) {
 }
 
 /// By and by, starting with the next `show`.
-priv fn Ui.head_for<Msg>(mut u: Ui<Msg>, i: u64, to: i64) {
+fn Ui.head_for<Msg>(mut u: Ui<Msg>, i: u64, to: i64) {
     let end = scroll_end(u, i)
     let key = u.shown.nodes[i].key.clone()
     u.aim(key, end, to)
@@ -1205,15 +1235,16 @@ priv fn Ui.follow<Msg>(mut u: Ui<Msg>) -> bool {
     std.mem.replace(mut u.slid, to) != to
 }
 
-priv fn Ui.put_caret<Msg>(mut u: Ui<Msg>, at: u64) { u.caret = at; u.anchor = at }
+fn Ui.put_caret<Msg>(mut u: Ui<Msg>, at: u64) { u.caret = at; u.anchor = at; u.seek = true; u.column = .None }
 
 /// The selected bytes of the focused input. Both ends are the caret if there are none.
 fn Ui.selected<Msg>(u: Ui<Msg>) -> (u64, u64) { (std.num.min(u.anchor, u.caret), std.num.max(u.anchor, u.caret)) }
 
-/// Of a word, of space, or of signs. All beyond ASCII count as letters, and so do all their bytes.
+/// Of a word, of space, of signs, or a line break. All beyond ASCII count as letters, and so do all their bytes.
 priv fn class_of(b: u8) -> u8 {
     match b {
         32 => 0
+        10 => 3
         c if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128 => 1
         _ => 2
     }
@@ -1232,26 +1263,32 @@ priv fn run_right(text: str, from: u64, class: u8) -> u64 {
 }
 
 /// The word, the spaces or the signs at `x`. Of a password all of it: where its words end is secret.
-priv fn Ui.select_word<Msg>(mut u: Ui<Msg>, i: u64, x: i64) {
-    let gap = u.caret_at(i, x)
+priv fn Ui.select_word<Msg>(mut u: Ui<Msg>, i: u64, x: i64, y: i64) {
+    let gap = u.caret_at(i, x, y)
     let text = u.shown.nodes[i].text.clone()
-    let left = u.shown.nodes[i].rect.x + u.face.px(PAD) - shift_of(u, i) + u.face.body.width(u.shown.nodes[i].looks(gap))
     u.touch(i)
     if u.shown.nodes[i].on { u.anchor = 0; u.caret = text.len(); return }
     u.put_caret(gap)
-    if text.is_empty() { return }
+    let (first, last, along) = if u.shown.nodes[i].kind == .Area {
+        let k = u.shown.nodes[i].line_of(gap)
+        (u.shown.nodes[i].lines[k].0, u.shown.nodes[i].lines[k].1, u.shown.nodes[i].along_line(u.face, gap))
+    } else { (0u64, text.len(), u.face.body.width(u.shown.nodes[i].looks(gap)) - shift_of(u, i)) }
+    if first == last { return }
+    let left = u.shown.nodes[i].rect.x + u.face.px(PAD) + along
     // What is under `x`, and not beside the nearest gap.
-    let class = class_of(text.byte(if gap > 0 && (x < left || gap == text.len()) { gap - 1 } else { gap }))
+    let class = class_of(text.byte(if gap > first && (x < left || gap == last) { gap - 1 } else { gap }))
     u.anchor = run_left(text, gap, class)
     u.caret = run_right(text, gap, class)
 }
 
-/// The press moved to `x`, and one end of the selection goes with it.
-priv fn Ui.stretch<Msg>(mut u: Ui<Msg>, x: i64) {
+/// The press moved, and one end of the selection goes with it.
+priv fn Ui.stretch<Msg>(mut u: Ui<Msg>, x: i64, y: i64) {
     let .Some(i) = find_node(u, u.pressed) else { return }
-    if find_node(u, u.focus) != .Some(i) || (u.on_word && (x - u.from.0).abs() <= u.face.px(SLOP)) { return }
+    if find_node(u, u.focus) != .Some(i) || (u.on_word && (x - u.from.0).abs() <= u.face.px(SLOP) && (y - u.from.1).abs() <= u.face.px(SLOP)) { return }
     u.on_word = false
-    let to = u.caret_at(i, x)
+    let to = u.caret_at(i, x, y)
+    u.column = .None
+    u.seek = true
     if to != u.caret { u.caret = to; u.touch(i) }
 }
 
@@ -1259,7 +1296,7 @@ priv fn Ui.stretch<Msg>(mut u: Ui<Msg>, x: i64) {
 priv fn Ui.rests<Msg>(mut u: Ui<Msg>, ms: u64) -> bool {
     if !u.touched || u.dragged || ms < PATIENT || u.board.presses[0].on || u.board.presses[1].on { return false }
     let .Some(i) = find_node(u, u.pressed) else { return false }
-    if u.shown.nodes[i].kind != .Input { return false }
+    if !u.shown.nodes[i].edits() { return false }
     if u.selecting { return true }
     u.selecting = true
     u.on_word = true
@@ -1268,7 +1305,7 @@ priv fn Ui.rests<Msg>(mut u: Ui<Msg>, ms: u64) -> bool {
     // Another input than the keyboard is for has to wait: the page would move under the finger.
     if !u.board.open || find_node(u, u.focus) == .Some(i) {
         u.set_focus(i)
-        u.select_word(i, u.from.0)
+        u.select_word(i, u.from.0, u.from.1)
     }
     true
 }
@@ -1277,7 +1314,7 @@ priv fn Ui.rests<Msg>(mut u: Ui<Msg>, ms: u64) -> bool {
 priv fn Ui.open_edits<Msg>(mut u: Ui<Msg>, i: u64) {
     if find_node(u, u.focus) != .Some(i) {
         u.set_focus(i)
-        u.select_word(i, u.from.0)
+        u.select_word(i, u.from.0, u.from.1)
     }
     u.board.open = true
     u.board.fresh = true
@@ -1296,9 +1333,13 @@ priv fn Ui.edit<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, edit: Edit) -> Option<Ms
         .All => { u.anchor = 0; u.caret = u.shown.nodes[i].text.len(); u.touch(i); .None }
         .Paste => {
             if u.clip.is_empty() { return .None }
-            // An input is one line.
+            // An input is one line. A break in an area is a line feed alone.
+            let area = u.shown.nodes[i].kind == .Area
             let line = ""
-            for c in u.clip.chars() { line.push(typed(if c < 32 || c == 127 { 32 } else { c })) }
+            for c in u.clip.chars() {
+                if area && c == 13 { continue }
+                line.push(typed(if (c < 32 && !(area && c == 10)) || c == 127 { 32 } else { c }))
+            }
             u.insert(i, line)
         }
         _ => {
@@ -1313,8 +1354,42 @@ priv fn Ui.edit<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, edit: Edit) -> Option<Ms
 priv const PAD: i64 = 10
 priv const CARET: i64 = 2
 
-/// The gap between characters nearest to `x`.
-priv fn Ui.caret_at<Msg>(u: Ui<Msg>, i: u64, x: i64) -> u64 {
+/// Where an area's caret line is, once it has scrolled to its goal.
+priv fn Ui.caret_line<Msg>(u: Ui<Msg>, n: Node<Msg>) -> IRect {
+    let high = u.face.body.height()
+    let goal = std.num.min(roll_by(u, n.key).goal, end_of(n, u.face))
+    IRect { x: n.rect.x, y: n.rect.y + u.face.px(PAD) + n.line_of(u.caret).to_i64() * high - goal, w: n.rect.w, h: high }
+}
+
+/// How far an area must be scrolled to show the caret's line, and no further.
+fn Ui.caret_goal<Msg>(u: Ui<Msg>, n: Node<Msg>) -> i64 {
+    let high = u.face.body.height()
+    let top = n.line_of(u.caret).to_i64() * high
+    std.num.min(std.num.max(roll_by(u, n.key).goal, top + high - (n.rect.h - 2 * u.face.px(PAD))), top)
+}
+
+/// The place in line `k` of an area nearest to `x`, which counts from where lines start.
+priv fn Ui.in_line<Msg>(u: Ui<Msg>, i: u64, k: u64, x: i64) -> u64 {
+    let a = u.shown.nodes[i].lines[k].0
+    let best = a
+    let off = x.abs()
+    for at in a + 1..u.shown.nodes[i].line_end(k) + 1 {
+        if !u.shown.nodes[i].text.is_char_boundary(at) { continue }
+        let d = (u.face.body.width(u.shown.nodes[i].text[a..at]) - x).abs()
+        if d < off { best = at; off = d }
+    }
+    best
+}
+
+priv fn Ui.new_line<Msg: std.Clone>(mut u: Ui<Msg>, i: u64) -> Option<Msg> { u.reveal(i); u.insert(i, "\n") }
+
+/// The gap between characters nearest to a point. Only an area cares about `y`.
+fn Ui.caret_at<Msg>(u: Ui<Msg>, i: u64, x: i64, y: i64) -> u64 {
+    if u.shown.nodes[i].kind == .Area {
+        let r = u.shown.nodes[i].rect
+        let down = std.num.max(y - r.y - u.face.px(PAD) + scroll_of(u, i), 0) / u.face.body.height()
+        return u.in_line(i, std.num.min(down.to_u64(), u.shown.nodes[i].lines.len() - 1), x - r.x - u.face.px(PAD))
+    }
     let want = x - u.shown.nodes[i].rect.x - u.face.px(PAD) + shift_of(u, i)
     let text = u.shown.nodes[i].text.clone()
     let best: u64 = 0
@@ -1349,6 +1424,7 @@ priv fn Ui.replace<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, a: u64, b: u64, new: 
     if u.before is .Some(was) && was.0 == text { u.before = .None }
     u.put_caret(a + new.len())
     u.shown.nodes[i].text = text.clone()
+    if u.shown.nodes[i].kind == .Area { u.shown.nodes[i].wrap(u.face) }
     u.touch(i)
     match u.shown.nodes[i].act { .Edit { make } => .Some(make(move text)), _ => .None }
 }
@@ -1381,11 +1457,32 @@ priv fn Ui.move_caret<Msg>(mut u: Ui<Msg>, i: u64, key: Key, stretch: bool) {
     let leaves = a != b && !stretch
     let secret = u.shown.nodes[i].on
     let text = u.shown.nodes[i].text.clone()
+    let area = u.shown.nodes[i].kind == .Area
+    let line = if area { u.shown.nodes[i].line_of(u.caret) } else { 0 }
+    let column: Option<i64> = .None
     let to = match key {
         .Left => if leaves { a } else { before }
         .Right => if leaves { b } else { after }
-        .Home => 0
-        .End => text.len()
+        .Home => if area { u.shown.nodes[i].lines[line].0 } else { 0 }
+        .End => if area { u.shown.nodes[i].line_end(line) } else { text.len() }
+        .Top => 0
+        .Bottom => text.len()
+        _ if area && (key == .Up || key == .Down || key == .PageUp || key == .PageDown) => {
+            let up = key == .Up || key == .PageUp
+            // From the end of the selection that is on that side.
+            let from = if leaves { if up { a } else { b } } else { u.caret }
+            let x = if leaves { u.shown.nodes[i].along_line(u.face, from) } else { u.column ?? u.shown.nodes[i].along_line(u.face, from) }
+            column = .Some(x)
+            let high = u.face.body.height()
+            let page = std.num.max((u.shown.nodes[i].rect.h - 2 * u.face.px(PAD)) / high - 1, 1)
+            let step = if key == .Up || key == .Down { 1 } else { page }
+            let now = u.shown.nodes[i].line_of(from).to_i64()
+            let last = u.shown.nodes[i].lines.len().to_i64() - 1
+            // Past the first and the last line are the ends of the text.
+            if up && now == 0 { 0 } else if !up && now == last { text.len() } else {
+                u.in_line(i, std.num.clamp(if up { now - step } else { now + step }, 0, last).to_u64(), x)
+            }
+        }
         .WordLeft => {
             let from = run_left(text, u.caret, 0)
             if secret || from == 0 { 0 } else { run_left(text, from, class_of(text.byte(from - 1))) }
@@ -1396,6 +1493,8 @@ priv fn Ui.move_caret<Msg>(mut u: Ui<Msg>, i: u64, key: Key, stretch: bool) {
         }
         _ => return
     }
+    u.column = column
+    u.seek = true
     if to == u.caret && !leaves { return }
     u.caret = to
     if !stretch { u.anchor = to }

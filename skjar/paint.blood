@@ -90,6 +90,7 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
             }
             .List => u.paint_list(i, r, ring)
             .Input => u.paint_input(i, r, ring)
+            .Area => u.paint_area(i, r, ring)
             .Drop => u.paint_drop(i, r, ring)
             .Pop => if u.shown.nodes[i].pop == .Dialog { u.surface.dim(u.shown.nodes[i].seen) }
         }
@@ -207,4 +208,38 @@ priv fn Ui.paint_input<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>)
     let _ = u.surface.text(u.face.body, x, y, text, u.theme.text)
     if ring.is_some() { u.surface.fill_rect(IRect { x: x + caret, y, w: u.face.px(CARET), h: u.face.body.height() }, u.theme.accent) }
     u.surface.clip = was
+}
+
+priv fn Ui.paint_area<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {
+    u.surface.frame(r, u.face.px(8), u.face.px(2), u.theme.field, ring)
+    let (pad, high, wide) = (u.face.px(PAD), u.face.body.height(), u.shown.nodes[i].line_room(u.face))
+    let (x, top) = (r.x + pad, r.y + pad - scroll_of(u, i))
+    let was = u.surface.clip
+    let inner = inset(r, u.face.px(EDGE))
+    u.surface.clip = was.clip(IRect { x, y: inner.y, w: wide + u.face.px(CARET), h: inner.h })
+    if u.shown.nodes[i].text.is_empty() {
+        for hint in u.shown.nodes[i].items { let _ = u.surface.text(u.face.body, x, top, u.face.body.cut(hint, wide), blend(u.theme.field, u.theme.text, 128)) }
+    }
+    let (from, to) = u.selected()
+    let n = u.shown.nodes[i].lines.len()
+    let k = (std.num.max(inner.y - top, 0) / high).to_u64()
+    while k < n && top + k.to_i64() * high < inner.y + inner.h {
+        let y = top + k.to_i64() * high
+        let (a, b) = u.shown.nodes[i].lines[k]
+        let last = u.shown.nodes[i].line_end(k)
+        if ring.is_some() && from <= last && to > a && from < to {
+            let left = u.face.body.width(u.shown.nodes[i].text[a..std.num.max(from, a)])
+            // A little more where the end of the line is selected, too.
+            let right = u.face.body.width(u.shown.nodes[i].text[a..std.num.min(to, b)]) + if to > b { u.face.px(6) } else { 0 }
+            u.surface.fill_rect(IRect { x: x + left, y, w: right - left, h: high }, u.theme.chosen)
+        }
+        let _ = u.surface.text(u.face.body, x, y, u.shown.nodes[i].text[a..b], u.theme.text)
+        k += 1
+    }
+    if ring.is_some() {
+        let y = top + u.shown.nodes[i].line_of(u.caret).to_i64() * high
+        u.surface.fill_rect(IRect { x: x + u.shown.nodes[i].along_line(u.face, u.caret), y, w: u.face.px(CARET), h: high }, u.theme.accent)
+    }
+    u.surface.clip = was
+    u.paint_bar(i)
 }

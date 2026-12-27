@@ -5,7 +5,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 ## Blood
 
 - Pinned to **0.0.25**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.25/share/skill/std.sig`.
-- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all five apps too: `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen`, `fbdev`, `turn` or `host`, also run `python3 tools/qemu.py` (about two minutes; name lanes to run only those).
+- Finish every change with `blood check --all-errors && blood test && blood lint`. Build all six apps too, one after the other (builds at the same time refuse each other): `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen`, `fbdev`, `turn` or `host`, also run `python3 tools/qemu.py` (about two minutes; name lanes to run only those).
 - Don't raise the toolchain pin unless asked.
 
 ## Map
@@ -38,7 +38,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/hwtest/main.blood` | Which process does what, and the UI's loop |
 | `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
-| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, turns the panel, makes it small and dense, does without DRM, kills the UI and the hardware test's backend, compares screens |
+| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter, the widgets and the notes by every input, switches consoles, turns the panel, makes it small and dense, does without DRM, kills the UI and the hardware test's backend, compares screens |
 
 ## Rules that aren't obvious
 
@@ -69,3 +69,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 25. The strip over a held key (`Board.fan`) covers part of the page, outside `Board.at`. Whatever closes the keyboard must damage both.
 26. **What is selected lies between `caret` and `anchor`.** Set both with `put_caret`, unless the selection should grow. `slid`, how far the text is shifted, belongs to `follow` alone.
 27. `Event.Twice` comes before the second `Down` of a double click, never before a finger's. A press that selects doesn't scroll, and its `Up` presses nothing.
+28. **`Node.lines` belongs to `Node.text`** and the width of an area: whatever changes either calls `wrap`. A caret where a long word breaks is in the later line, and `line_end` keeps out of it.
+29. An area scrolls to its caret only when that moves (`Ui.seek`) or the area changes size. Otherwise the wheel couldn't leave it.

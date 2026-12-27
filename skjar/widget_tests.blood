@@ -2,7 +2,7 @@ namespace skjar
 
 @derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go, Ask, No, Paced { at: u64 }, Did { at: u64 } }
 
-@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", secret: bool = false, hint: str = "", speed: Option<u64> = .Some(1) }
+@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", secret: bool = false, lines: bool = false, hint: str = "", speed: Option<u64> = .Some(1) }
 
 priv const ROWS: [str; 20] = [
     "Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"
@@ -38,7 +38,8 @@ priv fn parts(s: Form, mut v: View<Said>) {
         v.list("list", .Fill, .Px { n: 120 }, ROWS[0..s.rows], s.chosen, { at => .Chose { at } })
         v.checks("checks", ["One", "Two"], s.on, { at => .Ticked { at } })
         if s.more { v.button("go", "Go", .Go) }
-        if s.secret { v.password("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
+        if s.lines { v.area("input", .Px { n: 120 }, .Px { n: 80 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
+        else if s.secret { v.password("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
         else { v.input("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
         if s.more { v.menu("do", .Fit, "More", ["Ask", "Second", "Third", "Fourth"], { at => .Did { at } }) }
     }
@@ -263,7 +264,8 @@ test "after any events, partial repaints equal one full repaint" {
             let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
             let tall = t.uint_span(0, 1) == 1
             let ask = t.uint_span(0, 1) == 1
-            let s = Form { tall, more: true, ask, note: if t.uint_span(0, 1) == 1 { "Noted" } else { "" } }
+            let lines = t.uint_span(0, 1) == 1
+            let s = Form { tall, more: true, ask, lines, text: if lines { "Several words, and\nlines. Too many for\n\nso small a box" } else { "abc" }, note: if t.uint_span(0, 1) == 1 { "Noted" } else { "" } }
             // Half of them at another scale, and some change it on the way.
             if t.uint_span(0, 1) == 1 { u.set_scale(STEPS[t.uint_span(0, 7)]) }
             let _ = show_form(mut u, Form {})
@@ -280,8 +282,8 @@ test "after any events, partial repaints equal one full repaint" {
                     let y = t.uint_span(0, 380).to_i64()
                     let e: Event = match t.uint_span(0, 18) {
                         15 => .Edit { edit: EDIT[t.uint_span(0, 3)] }
-                        16 => .Select { key: GO[t.uint_span(0, 5)] }
-                        17 => .Key { key: GO[t.uint_span(0, 5)] }
+                        16 => .Select { key: GO[t.uint_span(0, 9)] }
+                        17 => .Key { key: GO[t.uint_span(0, 9)] }
                         18 => .Twice
                         14 => if t.uint_span(0, 3) == 0 { .Zoom { steps: t.uint_span(0, 4).to_i64() - 2 } } else { .Finger }
                         9 => .Also { x, y }
@@ -299,7 +301,7 @@ test "after any events, partial repaints equal one full repaint" {
                         4 => .Char { c: t.uint_span(32, 126).to_u32(), again: false }
                         _ => keys[t.uint_span(0, 14)]
                     }
-                    if u.event(e) is .Some(m) { apply(mut s, m); s.tall = tall; s.more = true }
+                    if u.event(e) is .Some(m) { apply(mut s, m); s.tall = tall; s.more = true; s.lines = lines }
                 }
                 // Now and then the program opens or closes something by itself.
                 if t.uint_span(0, 9) == 0 { s.ask = !s.ask }
@@ -359,6 +361,8 @@ test "goldens" {
         if !golden("password", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.password("a", .Fill, "secret", { move to => .Wrote { to: move to } }); v.password("b", .Fill, "", { move to => .Wrote { to: move to } }, "Password") } })? { bad.push("password") }
         if !golden("selection", ["double:60,35"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 220, 80)? { bad.push("selection") }
         if !golden("edits", ["hold:80,35", "slide:80,35", "tap:120,256"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("edits") }
+        if !golden("area", ["tab", "top", "select:down", "select:down"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Some lines are long, and so they wrap.\nOthers aren't.\n\nToo many scroll.", { move to => .Wrote { to: move to } }) } })? { bad.push("area") }
+        if !golden("area-keys", ["tap:60,40"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Dear all,\n\nthis is fine.", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("area-keys") }
         assert bad == Vec<str>.new()
     }
 }

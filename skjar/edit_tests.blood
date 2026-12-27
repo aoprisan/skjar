@@ -1,7 +1,7 @@
 namespace skjar
 
 const EDIT: [Edit; 4] = [.All, .Cut, .Copy, .Paste]
-const GO: [Key; 6] = [.Left, .Right, .Home, .End, .WordLeft, .WordRight]
+const GO: [Key; 10] = [.Left, .Right, .Home, .End, .WordLeft, .WordRight, .Up, .Down, .Top, .Bottom]
 
 /// The form with this text in its input, the focus there and the caret at the end.
 priv fn editor(text: str) -> (Ui<Said>, Form) needs { std.sys.Fs } fails { std.sys.IoError, FontError } {

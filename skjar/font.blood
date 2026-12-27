@@ -114,24 +114,34 @@ pub fn Font.wrap(f: Font, text: str, room: i64) -> Vec<(u64, u64)> {
     // After the last word that fits, and before the next one.
     let fits: Option<(u64, u64)> = .None
     let n = text.len()
+    // Of `text[start..at]`.
+    let w: f32 = 0.0
     while at < n {
         let next = at + 1
         while next < n && !text.is_char_boundary(next) { next += 1 }
         let b = text.byte(at)
+        let own: f32 = 0.0
+        for c in text[at..next].chars() { if f.find(c) is .Some(g) { own = g.advance } }
         if b == 10 {
             out.push((start, at))
             start = next
             fits = .None
-        } else if b == 32 {
+            at = next
+            w = 0.0
+            continue
+        }
+        if b == 32 {
             if at > start { fits = .Some((at, next)) }
-        } else if at > start && f.width(text[start..next]) > room {
+        } else if at > start && (w + own).round().to_i64() > room {
             let (end, begin) = fits ?? (at, at)
             out.push((start, end))
             start = begin
             fits = .None
             // The rest of the word may itself be too long.
+            w = 0.0
             if start < at { at = start; continue }
         }
+        w += own
         at = next
     }
     out.push((start, n))

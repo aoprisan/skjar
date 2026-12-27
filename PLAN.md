@@ -285,6 +285,25 @@ Limits:
 - The keys to edit come only by resting on the input: the other pages have no key for them.
 - A press with a mouse on an input no longer scrolls the page around it. A finger's does.
 
+## Phase 15: a text box with several lines. Done headless and in QEMU, not yet on hardware
+
+- `View.area` holds text of several lines. They wrap at spaces, and it scrolls by wheel, finger, bar and two fingers on a touchpad. Everything from Phase 14 works in it, too.
+- Enter starts a new line, and Tab goes on to the next widget. Up, Down, Page Up and Page Down keep to their column. Home and End go to the ends of the line, and with Ctrl to those of the text.
+- The on-screen keyboard has Enter for it, and Up and Down among the keys to edit.
+- With `.Fill` as its height it gives way when the keyboard opens. One of a fixed height moves up, as far as the caret's line stays in view.
+- Pasted text keeps its line breaks. In an input they still become spaces.
+- `Font.wrap` adds up widths instead of measuring each line again for every letter. A test compares it with the slow way.
+- `apps/notes` is a page to write on. It saves nothing.
+
+Headless: the random test uses one half of the time, and a test of its own checks that the caret stays in view whatever is typed. In QEMU 8.2, the lane `writing` types by finger and keyboard, moves a line and scrolls. Mouse in a text box: headless only.
+
+Limits:
+
+- Every change wraps the whole text again, and sends all of it. Typing 2000 letters one by one took 0.8 ms each headless, drawing included; much longer texts weren't tried.
+- Enter doesn't repeat while it is held.
+- A tab can't be typed, and a pasted one becomes a space.
+- No undo.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

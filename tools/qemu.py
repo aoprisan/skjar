@@ -20,7 +20,7 @@ W, H = 1280, 800
 OUT = os.path.abspath("out/qemu")
 # The headless apps write to one fixed name.
 HEADLESS = threading.Lock()
-APPS = ["counter", "outputs", "widgets", "hwtest"]
+APPS = ["counter", "outputs", "widgets", "notes", "hwtest"]
 MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
@@ -57,6 +57,7 @@ SCRIPTS = {
     "ui": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "brief": "counter --screen /dev/dri/card0 /dev/tty 1 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "page": "notes --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "hw": "hwtest --screen /dev/dri/card0 /dev/tty > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "right": "counter --screen /dev/dri/card0 /dev/tty 300 90 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "tilted": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
@@ -904,6 +905,58 @@ def typing(t):
     t.back("after Escape")
 
 
+def writing(t):
+    """Several lines of text, by keyboard and finger, in a box that fills the screen."""
+    size = SIZES[writing]
+    finger = fingers(t, size)
+    done = []
+
+    def frame(name):
+        return render(name, *done, app="notes", size=size)
+
+    def tap(*spots):
+        for x, y in spots:
+            finger(0, "begin", (x, y))
+            finger(0, "end")
+            done.append(f"tap:{x},{y}")
+
+    t.start("page")
+    t.sees("an empty page says what it is for", frame("writing0"))
+    tap((300, 150))
+    t.sees("the keyboard opens with Enter, and the page gives way", frame("writing1"))
+    # h, i, Enter, o, k.
+    tap((368, 256), (480, 216), (496, 336), (544, 216), (496, 256))
+    t.logs("its keys type two lines", "wrote hi|ok.")
+    t.sees("they are on screen", frame("writing2"))
+    tap((592, 336))
+    t.sees("Done gives the page its room back", frame("writing3"))
+    t.g.press("ret")
+    done.append("enter")
+    for n in range(20):
+        t.g.type(f"{n}\n")
+        done.extend([f"type:{n}", "enter"])
+    rows = "|".join(map(str, range(20)))
+    t.logs("a real keyboard's Enter does, too", f"wrote hi|ok|{rows}|.")
+    t.sees("the text has scrolled to its end", frame("writing4"))
+    # Three up from the empty last line is 17: select that line, and move it to the start.
+    for key in (["up"], ["up"], ["up"], ["shift", "down"], ["ctrl", "x"], ["ctrl", "home"], ["ctrl", "v"]):
+        t.g.press(*key)
+    done.extend(["up", "up", "up", "select:down", "cut", "top", "paste"])
+    t.logs("a line cut near the end and pasted at the start", f"wrote 17|hi|ok|{rows.replace('|17', '')}|.")
+    t.sees("where it can be seen", frame("writing5"))
+    # Let go at rest, or it would roll on.
+    finger(0, "begin", (300, 250))
+    for y in range(245, 185, -5):
+        finger(0, "data", (300, y))
+    time.sleep(0.4)
+    finger(0, "end")
+    done.append("scroll:300,250,-60")
+    t.sees("a finger scrolls the text", frame("writing6"))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
 def popups(t):
     """A drop-down, a dialog and a notice."""
     size = SIZES[popups]
@@ -1223,12 +1276,12 @@ LANES = {
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
-    typing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
+    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
     dense: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
-SIZES = {small: (640, 360), typing: (640, 360), popups: (640, 480)}
+SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), popups: (640, 480)}
 
 
 def direct(vmlinuz, old=False, more="", size=(W, H)):
@@ -1274,7 +1327,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, popups, dense))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, popups, dense))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

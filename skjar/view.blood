@@ -3,7 +3,7 @@
 /// that captures, because Blood can't store one.
 namespace skjar
 
-@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Text, Button, Toggle, Check, Bar, Slider, List, Input, Scroll, Drop, Pop }
+@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Text, Button, Toggle, Check, Bar, Slider, List, Input, Area, Scroll, Drop, Pop }
 
 /// What a `Pop` node is. It has the page's size, and its one child is what shows on top of the page.
 @derive(Copy, Eq, Show) pub enum Pop { None, Dialog, Menu, Notice }
@@ -39,6 +39,8 @@ pub struct Node<Msg> {
     /// For a drop-down `on` means that it is a menu, and for a `Pop` that it shows.
     pub value: i64, pub max: i64
     pub items: Vec<str>
+    /// Where each line of an area's text starts and ends, in bytes. `layout` finds them.
+    pub lines: Vec<(u64, u64)>
     pub act: Act<Msg>
     pub rect: IRect
     /// The part of `rect` that the scroll areas around it leave in view.
@@ -48,13 +50,16 @@ pub struct Node<Msg> {
 /// Whether Tab stops here and a tap means something.
 pub fn Node.is_stop<Msg>(n: Node<Msg>) -> bool { if n.kind == .Pop { return false }; match n.act { .None => false, _ => true } }
 
+/// Whether its text can be edited.
+fn Node.edits<Msg>(n: Node<Msg>) -> bool { n.kind == .Input || n.kind == .Area }
+
 pub struct View<Msg> { pub nodes: Vec<Node<Msg>>, priv open: Vec<u64> }
 
 pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
     Node {
-        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], act: move act
+        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], lines: [], act: move act
         rect: IRect { x: 0, y: 0, w: 0, h: 0 }, seen: IRect { x: 0, y: 0, w: 0, h: 0 }
     }
 }
@@ -173,6 +178,41 @@ pub fn View.input<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(
 pub fn View.password<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(move str) -> Msg, hint: str = "") {
     v.input(key, w, text, make, hint)
     v.nodes[v.nodes.len() - 1].on = true
+}
+
+/// Several lines of text to edit, which wrap, and scroll when there are too many. Enter starts a new
+/// line; Tab goes on to the next node. With `.Fit` as its height it shows five lines.
+pub fn View.area<Msg>(mut v: View<Msg>, key: str, w: Size, h: Size, text: str, make: fn(move str) -> Msg, hint: str = "") {
+    let n = node(.Area, key, Box { w, h }, text, .Edit { make })
+    if hint != "" { n.items = [hint.clone()] }
+    let _ = add(mut v, move n)
+}
+
+/// Finds the lines of an area's text, once it is as wide as it will be. Beside them is always room for
+/// a scroll bar, so that a line more doesn't break all the others anew.
+fn Node.wrap<Msg>(mut n: Node<Msg>, face: Face) { n.lines = face.body.wrap(n.text, n.line_room(face)) }
+
+fn Node.line_room<Msg>(n: Node<Msg>, face: Face) -> i64 { n.rect.w - 2 * face.px(PAD) - face.px(6) }
+
+/// The line of an area that byte `at` of its text is in. Where a long word breaks, it is the later one.
+fn Node.line_of<Msg>(n: Node<Msg>, at: u64) -> u64 {
+    let (low, high) = (0u64, n.lines.len())
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if n.lines[mid].0 <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// The last place in line `k` for a caret.
+fn Node.line_end<Msg>(n: Node<Msg>, k: u64) -> u64 {
+    let (a, b) = n.lines[k]
+    if k + 1 < n.lines.len() && n.lines[k + 1].0 == b && b > a { n.text.floor_char_boundary(b - 1) } else { b }
+}
+
+/// How far right of its line's start the caret at `at` is. Spaces that don't fit don't move it on.
+fn Node.along_line<Msg>(n: Node<Msg>, face: Face, at: u64) -> i64 {
+    std.num.min(face.body.width(n.text[n.lines[n.line_of(at)].0..at]), std.num.max(n.line_room(face), 0))
 }
 
 /// What an input shows for the first `end` bytes of its text.
@@ -302,7 +342,9 @@ pub fn View.layout<Msg>(mut v: View<Msg>, face: Face, area: IRect, room: Option<
             v.nodes[i].on = true
             again = true
         }
-        if !again { return }
+        if again { continue }
+        for i in 0..v.nodes.len() { if v.nodes[i].kind == .Area { v.nodes[i].wrap(face) } }
+        return
     }
 }
 
@@ -430,6 +472,7 @@ priv fn View.fit_height<Msg>(v: View<Msg>, i: u64, face: Face) -> i64 {
         .Slider => face.px(24)
         .List => 5 * row_height(face) + 2 * face.px(EDGE)
         .Input => face.body.height() + face.px(20)
+        .Area => 5 * face.body.height() + 2 * face.px(PAD)
         .Drop => face.body.height() + face.px(20)
         .Pop => 0
         .Col => v.around(i, false)

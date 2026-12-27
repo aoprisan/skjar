@@ -157,6 +157,8 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         "up" => .Key { key: .Up }
         "down" => .Key { key: .Down }
         "home" => .Key { key: .Home }
+        "top" => .Key { key: .Top }
+        "bottom" => .Key { key: .Bottom }
         "end" => .Key { key: .End }
         "pageup" => .Key { key: .PageUp }
         "pagedown" => .Key { key: .PageDown }
