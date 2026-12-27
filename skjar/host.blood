@@ -124,6 +124,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         "tab" => .Tab
         "backtab" => .BackTab
         "enter" => .Activate
+        "escape" => .Escape
         "left" => .Key { key: .Left }
         "right" => .Key { key: .Right }
         "up" => .Key { key: .Up }

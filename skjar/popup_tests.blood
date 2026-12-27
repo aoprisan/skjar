@@ -1,0 +1,218 @@
+namespace skjar
+
+priv fn mid(u: Ui<Said>, key: str) -> str {
+    let r = u.rect_of(key) ?? IRect { x: -9, y: -9, w: 0, h: 0 }
+    "${r.x + r.w / 2},${r.y + r.h / 2}"
+}
+
+/// A form with the menu "do", and the dialog if `ask`.
+priv fn asking(ask: bool) -> (Ui<Said>, Form) needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let u = Ui.new<Said>(260, 480, inter()?)
+    let s = Form { more: true, ask }
+    let _ = show_form(mut u, s)
+    (move u, move s)
+}
+
+test "dialog: nothing below it can be tapped, scrolled or reached by tab; a tap beside it or escape closes it" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = asking(false)?
+        let go = mid(u, "go")
+        assert act_out(mut u, mut s, [go]) == [Said.Go]
+        s = Form { more: true, ask: true }
+        let _ = show_form(mut u, s)
+        assert u.wants_escape()
+        let before = scroll_of(u, find_node(u, .Some("list")) ?? 0)
+        let list = mid(u, "list")
+        assert act_out(mut u, mut s, ["wheel:$list,-1", "drag:$list,130,1"]).is_empty()
+        assert scroll_of(u, find_node(u, .Some("list")) ?? 0) == before
+        for _ in 0..7 {
+            let _ = act_out(mut u, mut s, ["tab"])
+            let i = find_node(u, u.focus) ?? 0
+            assert u.shown.pop_of(i) == top_of(u) && top_of(u).is_some()
+        }
+        assert act_out(mut u, mut s, [mid(u, "why")]).is_empty()
+        assert act_out(mut u, mut s, ["2,2"]) == [Said.No]
+        assert !u.wants_escape()
+        s.ask = true
+        let _ = show_form(mut u, s)
+        assert act_out(mut u, mut s, ["escape", "escape"]) == [Said.No]
+        // A press that began beside it and ends on it, or the other way round, is no such tap.
+        s.ask = true
+        let _ = show_form(mut u, s)
+        let why = mid(u, "why")
+        assert act_out(mut u, mut s, ["drag:2,2,$why", "drag:$why,2,2"]).is_empty() && s.ask
+        assert act_out(mut u, mut s, [mid(u, "yes")]) == [Said.Go]
+    }
+}
+
+test "dialog: the focus comes in with a keyboard, stays out without, and goes back with its caret" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = asking(true)?
+        assert u.focus.is_none()
+        s.ask = false
+        let _ = show_form(mut u, s)
+        while u.focus != .Some("input") { let _ = act_out(mut u, mut s, ["tab"]) }
+        let _ = act_out(mut u, mut s, ["left", "left"])
+        assert u.caret == 1
+        s.ask = true
+        let _ = show_form(mut u, s)
+        assert u.focus == .Some("reason") && u.caret == 3
+        let _ = act_out(mut u, mut s, ["type:d", "tab", "escape"])
+        assert u.focus == .Some("input") && u.caret == 1 && s.text == "abcd"
+        // One that opens under a finger ends that press.
+        let go = u.rect_of("go") ?? IRect { x: 0, y: 0, w: 0, h: 0 }
+        let _ = u.event(.Down { x: go.x + 5, y: go.y + 5 })
+        s.ask = true
+        let _ = show_form(mut u, s)
+        s.ask = false
+        let _ = show_form(mut u, s)
+        assert u.event(.Up { x: go.x + 5, y: go.y + 5 }).is_none()
+    }
+}
+
+test "dialog: two at once close in any order, and the focus still goes back" {
+    provide { std.sys.SystemFs } {
+        for first in [0u64, 1] {
+            let u = Ui.new<Said>(220, 140, inter()?)
+            let draw = [
+                (true, false), (true, true), (first == 1, first == 0), (false, false)
+            ]
+            for k in 0u64..4 {
+                let (a, b) = draw[k]
+                let v = View.new<Said>()
+                page(mut v)
+                if a { v.dialog("a", Box { pad: 9 }, .None) { mut v => v.button("in-a", "A", .Go) } }
+                if b { v.dialog("b", Box { pad: 9 }, .None) { mut v => v.button("in-b", "B", .Go) } }
+                if k == 0 {
+                    show_bare(mut u, page)
+                    let _ = u.event(.Tab)
+                    let _ = u.event(.Tab)
+                }
+                let _ = u.show(move v)
+                let want = if k == 0 { "in-a" } else if k == 1 { "in-b" } else if k == 2 { if first == 1 { "in-a" } else { "in-b" } } else { "b1" }
+                assert u.focus == .Some(want)
+            }
+        }
+    }
+}
+
+test "dialog: contents that are too tall scroll, and the keyboard makes it move up but not the page" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(260, 120, inter()?)
+        let s = Form { ask: true, tall: true }
+        let _ = show_form(mut u, s)
+        let .Some(p) = top_of(u) else { assert false; return }
+        assert u.shown.nodes[p + 1].on && u.shown.nodes[p + 1].rect.h == 120 - 2 * MARGIN
+        for _ in 0..3 { let _ = act_out(mut u, mut s, ["tab"]) }
+        let i = find_node(u, .Some("yes")) ?? 0
+        assert u.focus == .Some("yes") && u.shown.nodes[i].seen == u.shown.nodes[i].rect
+
+        let (u, s) = asking(true)?
+        let page = u.rect_of("root")
+        tap_node(mut u, mut s, "reason")
+        let .Some(board) = u.board.at else { assert false; return }
+        let r = u.rect_of("reason") ?? board
+        assert r.y >= 0 && r.y + r.h <= board.y && u.rect_of("root") == page
+        // The first tap beside it closes only the keyboard.
+        tap(mut u, mut s, 2, 2)
+        assert u.board.at.is_none() && s.ask
+        tap(mut u, mut s, 2, 2)
+        assert !s.ask
+    }
+}
+
+test "choice: taps, keys, the same item again, and closing without choosing" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = asking(true)?
+        let list = "speed/list"
+        assert act_out(mut u, mut s, [mid(u, "speed")]).is_empty()
+        let r = u.rect_of(list) ?? IRect { x: 0, y: 0, w: 0, h: 0 }
+        assert act_out(mut u, mut s, ["${r.x + 20},${r.y + EDGE + 5}"]) == [Said.Paced { at: 0 }]
+        assert u.rect_of(list).is_none() && s.speed == .Some(0)
+        // What is shown already, a tap elsewhere, and escape, which leaves the dialog open.
+        assert act_out(mut u, mut s, [mid(u, "speed"), "${r.x + 20},${r.y + EDGE + 5}", mid(u, "speed"), "2,2", mid(u, "speed"), "escape"]).is_empty()
+        assert s.ask && u.rect_of(list).is_none()
+        while u.focus != .Some("speed") { let _ = act_out(mut u, mut s, ["tab"]) }
+        assert act_out(mut u, mut s, ["enter", "down", "down", "down", "up"]).is_empty()
+        assert act_out(mut u, mut s, ["enter", "enter", "home", "type: "]) == [Said.Paced { at: 1 }, .Paced { at: 0 }]
+        let _ = act_out(mut u, mut s, ["enter", "tab"])
+        assert u.rect_of(list).is_none() && u.focus == .Some("yes")
+        // Faster than frames.
+        let got: Option<Said> = .None
+        for e in [Event.BackTab, .Activate, .Key { key: .End }, .Activate] { got = u.event(e) }
+        assert got == .Some(.Paced { at: 2 })
+    }
+}
+
+test "menu: every command is sent, even the same one twice, and it can open a dialog" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = asking(false)?
+        while u.focus != .Some("do") { let _ = act_out(mut u, mut s, ["tab"]) }
+        assert act_out(mut u, mut s, ["enter", "enter"]).is_empty()
+        assert act_out(mut u, mut s, ["enter", "down", "down", "enter", "enter", "down", "down", "enter"]) == [Said.Did { at: 1 }, .Did { at: 1 }]
+        // Near the bottom of the screen it opens upwards, whole.
+        let _ = act_out(mut u, mut s, ["enter"])
+        let (r, line) = (u.rect_of("do/frame"), u.rect_of("do"))
+        if r is .Some(r) && line is .Some(l) { assert r.y >= 0 && r.y + r.h <= l.y || (r.y >= l.y + l.h && r.y + r.h <= 480) } else { assert false }
+        assert act_out(mut u, mut s, ["home", "enter"]) == [Said.Did { at: 0 }] && u.focus == .Some("reason")
+        let _ = act_out(mut u, mut s, ["escape"])
+        assert u.focus == .Some("do")
+    }
+}
+
+priv fn many_rows(mut v: View<Said>) {
+    v.col("r", Box { pad: 10 }) { mut v => v.choice("a", .Px { n: 90 }, ROWS, .Some(15), { at => .Chose { at } }) }
+}
+
+priv fn no_rows(mut v: View<Said>) {
+    v.col("r", Box { pad: 10 }) { mut v => v.choice("a", .Px { n: 90 }, [], .None, { at => .Chose { at } }) }
+}
+
+priv fn shows(u: Ui<Said>) -> bool {
+    if find_node(u, .Some("note/panel")) is .Some(i) { !u.shown.nodes[i].seen.is_empty() } else { false }
+}
+
+test "drop-down: a long list stays on the screen and opens where its item is" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(220, 200, inter()?)
+        show_bare(mut u, many_rows)
+        for e in events_of("40,30") ?? [] { let _ = u.event(e) }
+        show_bare(mut u, many_rows)
+        let .Some(i) = find_node(u, .Some("a/list")) else { assert false; return }
+        let r = u.shown.nodes[i].rect
+        let y = r.y + EDGE + 15 * row_height(u.font) - scroll_of(u, i)
+        assert r.y + r.h <= 200 && y >= r.y && y + row_height(u.font) <= r.y + r.h
+        assert u.event(.Key { key: .Home }).is_none()
+        show_bare(mut u, many_rows)
+        assert scroll_of(u, i) == 0
+        // Without items there is nothing to open.
+        show_bare(mut u, no_rows)
+        assert !u.wants_escape()
+        for e in events_of("40,30") ?? [] { let _ = u.event(e) }
+        assert !u.wants_escape()
+    }
+}
+
+test "notice: goes by itself, or by a tap that nothing below gets; another text shows it anew" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(260, 380, inter()?)
+        let s = Form { more: true, note: "Saved" }
+        let _ = show_form(mut u, s, .Some(1000 * MS))
+        assert shows(u) && u.is_moving() && !u.wants_escape()
+        let bare = show_form(mut u, s, .Some(5000 * MS))
+        assert shows(u) && bare.is_empty()
+        assert !show_form(mut u, s, .Some(5300 * MS)).is_empty()
+        assert !shows(u) && !u.is_moving()
+        s.note = "Saved again"
+        let _ = show_form(mut u, s, .Some(6000 * MS))
+        assert shows(u)
+        assert act_out(mut u, mut s, [mid(u, "note/panel")]).is_empty()
+        assert !shows(u)
+        // Gone from the tree, it may come back.
+        s.note = ""
+        let _ = show_form(mut u, s, .Some(7000 * MS))
+        s.note = "Saved again"
+        let _ = show_form(mut u, s, .Some(7100 * MS))
+        assert shows(u)
+    }
+}

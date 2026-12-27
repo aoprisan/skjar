@@ -828,6 +828,59 @@ def typing(t):
     t.back("after Escape")
 
 
+def popups(t):
+    """A drop-down, a dialog and a notice."""
+    size = SIZES[popups]
+    finger = fingers(t, size)
+    done = []
+
+    def tap(*at):
+        finger(0, "begin", at)
+        finger(0, "end")
+        done.append(f"tap:{at[0]},{at[1]}")
+
+    def frame(name):
+        return render(name, *done, app="widgets", size=size)
+
+    def key(name, word):
+        t.g.press(name)
+        done.append(word)
+
+    t.start("form")
+    first = frame("popups0")
+    t.sees("nothing is open at first", first)
+    tap(458, 426)
+    want = frame("popups-list")
+    t.check("the headless render opens the list", want != first)
+    t.sees("a finger opens the drop-down", want)
+    t.g.press("esc")
+    done.append("escape")
+    t.sees("Escape closes it, and not the program", first)
+    tap(458, 426)
+    key("down", "down")
+    key("ret", "enter")
+    t.logs("keys choose from it", "pace 2, asks false")
+    tap(554, 426)
+    t.logs("a button asks", "asks true")
+    t.sees("in a dialog, over a dimmed page", frame("popups-dialog"))
+    tap(210, 426)
+    t.logs("a tap beside it closes it, without reaching the toggle there", "dim false, pace 2, asks false")
+    tap(554, 426)
+    key("tab", "tab")
+    key("tab", "tab")
+    key("ret", "enter")
+    t.logs("keys answer it", "pace 1, asks false")
+    noted = frame("popups-notice")
+    t.sees("a notice says so", noted)
+    # Its time is that of the guest, and runs from when it first showed.
+    time.sleep(7)
+    t.sees("and goes by itself", first)
+    t.check("the headless render had it", noted != first)
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
 def turn(picture, degrees):
     """Clockwise."""
     w, h, px = picture
@@ -1048,11 +1101,11 @@ LANES = {
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
-    typing: ["virtio-multitouch-pci"],
+    typing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
 }
 
 
-SIZES = {small: (640, 360), typing: (640, 360)}
+SIZES = {small: (640, 360), typing: (640, 360), popups: (640, 480)}
 
 
 def direct(vmlinuz, old=False, more="", size=(W, H)):
@@ -1097,7 +1150,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, popups))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

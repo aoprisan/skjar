@@ -56,6 +56,17 @@ pub fn Surface.fill_rect(mut s: Surface, r: IRect, color: u32) {
     }
 }
 
+/// Halves the brightness of a box.
+pub fn Surface.dim(mut s: Surface, r: IRect) {
+    let c = r.clip(s.clip).clip(s.bounds())
+    for y in c.y..c.y + c.h {
+        for x in c.x..c.x + c.w {
+            let i = y.to_u64() * s.w + x.to_u64()
+            s.px[i] = (s.px[i] >> 1) & 0x7f7f7f
+        }
+    }
+}
+
 /// Antialiased rounded rectangle: solid middle, distance-based coverage in the corners.
 pub fn Surface.fill_round(mut s: Surface, r: IRect, radius: i64, color: u32) {
     s.fill_rect(IRect { x: r.x, y: r.y + radius, w: r.w, h: r.h - 2 * radius }, color)

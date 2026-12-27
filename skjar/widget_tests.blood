@@ -1,8 +1,8 @@
 namespace skjar
 
-@derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go }
+@derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go, Ask, No, Paced { at: u64 }, Did { at: u64 } }
 
-@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false }
+@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", speed: Option<u64> = .Some(1) }
 
 priv const ROWS: [str; 20] = [
     "Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"
@@ -11,7 +11,19 @@ priv const ROWS: [str; 20] = [
 
 /// `tall` puts it all into a scroll area that is too low, in another one that is, too.
 priv fn form(s: Form, mut v: View<Said>) {
-    if !s.tall { v.col("root", Box { pad: 10, gap: 8 }) { mut v => parts(s, mut v) }; return }
+    if s.tall { long_form(s, mut v) } else { v.col("root", Box { pad: 10, gap: 8 }) { mut v => parts(s, mut v) } }
+    if s.ask { v.dialog("ask", Box { w: .Px { n: 200 }, pad: 12, gap: 8 }, .Some(.No)) { mut v => question(s, mut v) } }
+    if s.note != "" { v.notice("note", s.note) }
+}
+
+priv fn question(s: Form, mut v: View<Said>) {
+    v.text("why", "Is all of this right?")
+    v.input("reason", .Fill, s.text, { move to => .Wrote { to: move to } })
+    v.choice("speed", .Fill, ["Slow", "Middling", "Fast"], s.speed, { at => .Paced { at } })
+    v.button("yes", "Yes", .Go)
+}
+
+priv fn long_form(s: Form, mut v: View<Said>) {
     v.scroll("outer", Box { pad: 10, gap: 8 }) { mut v =>
         v.text("head", "A page that is far too long for the screen, with another in it")
         v.scroll("inner", Box { w: .Fill, h: .Px { n: 220 }, pad: 6, gap: 8, bg: .Some(0x222733) }) { mut v => parts(s, mut v) }
@@ -27,6 +39,7 @@ priv fn parts(s: Form, mut v: View<Said>) {
         v.checks("checks", ["One", "Two"], s.on, { at => .Ticked { at } })
         if s.more { v.button("go", "Go", .Go) }
         v.input("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } })
+        if s.more { v.menu("do", .Fit, "More", ["Ask", "Second", "Third", "Fourth"], { at => .Did { at } }) }
     }
 }
 
@@ -49,6 +62,10 @@ priv fn apply(mut s: Form, m: Said) {
         .Wrote { to } => s.text = to.clone()
         .Ticked { at } => { s.on[at] = !s.on[at]; if at == 1 { s.more = s.on[1] } }
         .Go => { s = Form { rows: 3 } }
+        .Ask => s.ask = true
+        .No => s.ask = false
+        .Paced { at } => s.speed = .Some(at)
+        .Did { at } => { s.note = "Did $at"; if at == 0 { s.ask = true } }
     }
 }
 
@@ -237,16 +254,17 @@ test "odd sizes and values draw and take events without trapping" {
 
 test "after any events, partial repaints equal one full repaint" {
     provide { std.sys.SystemFs } {
-        let keys: [Event; 14] = [
+        let keys: [Event; 15] = [
             .Tab, .BackTab, .Activate, .Key { key: .Left }, .Key { key: .Right }, .Key { key: .Up }, .Key { key: .Down }, .Key { key: .Home }
-            .Key { key: .End }, .Key { key: .PageUp }, .Key { key: .PageDown }, .Key { key: .Backspace }, .Key { key: .Delete }, .Char { c: 32, again: false }
+            .Key { key: .End }, .Key { key: .PageUp }, .Key { key: .PageDown }, .Key { key: .Backspace }, .Key { key: .Delete }, .Char { c: 32, again: false }, .Escape
         ]
-        verify.property(seed: 4, trials: 40) { mut t =>
+        verify.property(seed: 4, trials: 80) { mut t =>
             let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
             let tall = t.uint_span(0, 1) == 1
-            let s = Form { tall }
+            let ask = t.uint_span(0, 1) == 1
+            let s = Form { tall, more: true, ask, note: if t.uint_span(0, 1) == 1 { "Noted" } else { "" } }
             let now: Option<u64> = .None
-            if t.uint_span(0, 1) == 1 && u.rect_of("input") is .Some(r) {
+            if !ask && t.uint_span(0, 1) == 1 && u.rect_of("input") is .Some(r) {
                 // With the on-screen keyboard. This is still the short page.
                 for e in [Event.Finger, .Down { x: r.x + 9, y: r.y + 9 }, .Up { x: r.x + 9, y: r.y + 9 }] { let _ = u.event(e) }
                 assert u.board.open
@@ -270,12 +288,15 @@ test "after any events, partial repaints equal one full repaint" {
                         2 => .Up { x, y }
                         3 => .Wheel { x, y, steps: t.uint_span(0, 4).to_i64() - 2 }
                         4 => .Char { c: t.uint_span(32, 126).to_u32(), again: false }
-                        _ => keys[t.uint_span(0, 13)]
+                        _ => keys[t.uint_span(0, 14)]
                     }
-                    if u.event(e) is .Some(m) { apply(mut s, m); s.tall = tall }
+                    if u.event(e) is .Some(m) { apply(mut s, m); s.tall = tall; s.more = true }
                 }
+                // Now and then the program opens or closes something by itself.
+                if t.uint_span(0, 9) == 0 { s.ask = !s.ask }
+                if t.uint_span(0, 9) == 0 { s.note = "Note ${t.uint_span(0, 3)}" }
                 // Mostly in the middle of a glide.
-                now = if t.uint_span(0, 5) == 0 { .None } else { .Some((now ?? 0) + t.uint_span(0, 120) * MS) }
+                now = if t.uint_span(0, 5) == 0 { .None } else { .Some((now ?? 0) + t.uint_span(0, 1200) * MS) }
                 let _ = show_form(mut u, s, now)
             }
             let partial = u.surface.px.clone()
@@ -317,6 +338,9 @@ test "goldens" {
         if !golden("groups", [], { mut v => v.col("r", Box { pad: 10, gap: 10 }) { mut v => v.row("a", Box { w: .Fill, h: .Fill, bg: .Some(0x222733), radius: 12, pad: 8, gap: 8 }) { mut v => v.col("b", Box { w: .Fill, h: .Fill, bg: .Some(0x4c8dff) }) { _ => }; v.col("c", Box { w: .Fill, h: .Px { n: 20 }, bg: .Some(0x4c8dff) }) { _ => } }; v.row("d", Box { w: .Px { n: 60 }, h: .Px { n: 30 }, bg: .Some(0x3a404e), radius: 15 }) { _ => } } })? { bad.push("groups") }
         if !golden("text", [], wordy)? { bad.push("text") }
         if !golden("scroll", ["tab", "tab"], page)? { bad.push("scroll") }
+        if !golden("choice", ["55,40", "down"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.choice("a", .Px { n: 130 }, ["One", "Two", "Three"], .Some(0), { at => .Chose { at } }) } }, 220, 200)? { bad.push("choice") }
+        if !golden("dialog", ["tab"], { mut v => page(mut v); v.dialog("d", Box { w: .Px { n: 160 }, pad: 12, gap: 8 }, .None) { mut v => v.text("t", "Really do all of this?"); v.button("y", "Yes", .Go) } })? { bad.push("dialog") }
+        if !golden("notice", [], { mut v => page(mut v); v.notice("n", "Two notices"); v.notice("m", "One is far too long for a single line") }, 220, 200)? { bad.push("notice") }
         if !golden("keys", ["tap:60,30"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("keys") }
         assert bad == Vec<str>.new()
     }
@@ -614,7 +638,7 @@ test "scroll area: without need there is no bar, and nothing out of view can be 
         show_bare(mut u, page)
         let .Some(less) = u.rect_of("b0") else { assert false; return }
         assert less.w == 200 - BAR
-        assert hit(u.shown, 50, 150).is_none()
+        assert hit(u, 50, 150).is_none()
     }
 }
 

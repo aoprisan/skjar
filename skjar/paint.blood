@@ -37,7 +37,13 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
             .Col => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
             .Row => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
             .Scroll => {
-                if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+                let radius = look.radius
+                let bg = look.bg
+                if u.shown.above(i) is .Some(p) && u.shown.nodes[p].kind == .Pop && bg.is_none() {
+                    bg = .Some(if u.shown.nodes[p].pop == .Notice { t.off } else { t.panel })
+                    if radius == 0 { radius = 12 }
+                }
+                if bg is .Some(c) { u.surface.fill_round(r, radius, c) }
                 u.paint_bar(i)
             }
             .Label => { let _ = u.surface.text(u.font, r.x, r.y, u.font.cut(u.shown.nodes[i].text, r.w), t.text) }
@@ -76,6 +82,8 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
             }
             .List => u.paint_list(i, r, ring)
             .Input => u.paint_input(i, r, ring)
+            .Drop => u.paint_drop(i, r, ring)
+            .Pop => if u.shown.nodes[i].pop == .Dialog { u.surface.dim(u.shown.nodes[i].seen) }
         }
     }
     if u.board.at is .Some(r) && !r.clip(damage).is_empty() { u.paint_board(r, damage) }
@@ -134,6 +142,15 @@ priv fn Ui.paint_list<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) 
     }
     u.paint_bar(i)
     u.surface.clip = was
+}
+
+priv fn Ui.paint_drop<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {
+    u.surface.frame(r, 8, u.theme.field, ring)
+    let y = r.y + (r.h - u.font.height()) / 2
+    let k = u.shown.nodes[i].value
+    let text = if k >= 0 && !u.shown.nodes[i].on { u.shown.nodes[i].items[k.to_u64()].clone() } else { u.shown.nodes[i].text.clone() }
+    let _ = u.surface.text(u.font, r.x + PAD, y, u.font.cut(text, r.w - 2 * PAD - HANDLE), u.theme.text)
+    for k in 0i64..6 { u.surface.fill_rect(IRect { x: r.x + r.w - PAD - 12 + k, y: r.y + r.h / 2 - 3 + k, w: 12 - 2 * k, h: 1 }, u.theme.text) }
 }
 
 priv fn Ui.paint_bar<Msg>(mut u: Ui<Msg>, i: u64) {

@@ -6,11 +6,12 @@
 /// as `tab` or `enter`, `X,Y` for a tap, or anything else `skjar.events_of` knows.
 namespace widgets
 
-@derive(Eq) enum Msg { Volume { to: i64 }, Pick { at: u64 }, Name { to: str }, Flip { at: u64 }, Dim, Reset }
+@derive(Eq) enum Msg { Volume { to: i64 }, Pick { at: u64 }, Name { to: str }, Flip { at: u64 }, Dim, Pace { at: u64 }, Ask, Keep, Reset }
 
-@derive(Eq) struct State { volume: i64 = 30, picked: Option<u64> = .Some(2), name: str = "skjar", on: Vec<bool> = [true, false, false], dim: bool = false }
+@derive(Eq) struct State { volume: i64 = 30, picked: Option<u64> = .Some(2), name: str = "skjar", on: Vec<bool> = [true, false, false], dim: bool = false, pace: u64 = 1, asks: bool = false, said: str = "" }
 
 const TESTS: [str; 12] = ["Display", "Backlight", "Touch panel", "Keyboard", "Speaker", "Microphone", "Wi-Fi", "Bluetooth", "Battery", "Camera", "Storage", "Clock"]
+const PACES: [str; 3] = ["Slow", "Normal", "Fast"]
 const OPTIONS: [str; 3] = ["Repeat until it fails", "Keep a log", "Beep when done"]
 
 fn draw(s: State, mut v: skjar.View<Msg>) {
@@ -36,9 +37,20 @@ fn draw(s: State, mut v: skjar.View<Msg>) {
             v.label("dim-label", "Dim the backlight")
             v.toggle("dim", s.dim, .Dim)
             v.row("space", skjar.Box { w: .Fill }) { _ => }
-            v.button("reset", "Reset", .Reset)
+            v.choice("pace", .Fit, PACES, .Some(s.pace), { at => .Pace { at } })
+            v.button("reset", "Reset", .Ask)
         }
     }
+    if s.asks {
+        v.dialog("ask", skjar.Box { w: .Px { n: 320 }, pad: 20, gap: 16 }, .Some(.Keep)) { mut v =>
+            v.text("ask-text", "Set everything back to how it was at the start?")
+            v.row("ask-row", skjar.Box { w: .Fill, gap: 14 }) { mut v =>
+                v.tile("keep", .Fill, .Fit, "Keep", .Keep)
+                v.tile("sure", .Fill, .Fit, "Reset", .Reset)
+            }
+        }
+    }
+    if s.said != "" { v.notice("said", s.said) }
 }
 
 fn update(mut s: State, m: Msg) {
@@ -48,7 +60,10 @@ fn update(mut s: State, m: Msg) {
         .Name { to } => s.name = to.clone()
         .Flip { at } => s.on[at] = !s.on[at]
         .Dim => s.dim = !s.dim
-        .Reset => s = State {}
+        .Pace { at } => s.pace = at
+        .Ask => { s.asks = true; s.said = "" }
+        .Keep => s.asks = false
+        .Reset => s = State { said: "Everything is back to the start" }
     }
 }
 
@@ -123,10 +138,10 @@ fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
             return
         }
         for e in events {
-            if e == .Escape { return }
+            if e == .Escape && !u.wants_escape() { return }
             if u.event(e) is .Some(m) {
                 update(mut s, m)
-                std.sys.Stdio.eprintln("widgets: volume ${s.volume}, picked ${s.picked}, name ${s.name}, on ${s.on}, dim ${s.dim}")
+                std.sys.Stdio.eprintln("widgets: volume ${s.volume}, picked ${s.picked}, name ${s.name}, on ${s.on}, dim ${s.dim}, pace ${s.pace}, asks ${s.asks}")
             }
         }
     }

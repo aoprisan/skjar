@@ -31,7 +31,7 @@ namespace skjar
     BackTab
     /// Enter, or a remote's OK.
     Activate
-    /// The `Ui` ignores it; whether it leaves is up to the program.
+    /// Closes a pop-up. Whether it leaves the program is up to that, and only if not `Ui.wants_escape`.
     Escape
     /// A typed character. `again` when the key is being held. Space also activates.
     Char { c: u32, again: bool }
@@ -43,6 +43,8 @@ namespace skjar
 @derive(Copy, Eq, Show) pub struct Theme {
     pub bg: u32 = 0x14171f, pub text: u32 = 0xe6e9f0, pub accent: u32 = 0x4c8dff
     pub off: u32 = 0x3a404e, pub ring: u32 = 0xffffff, pub field: u32 = 0x2b3140
+    /// Behind what a dialog holds.
+    pub panel: u32 = 0x222733
 }
 
 pub struct Ui<Msg> {
@@ -77,7 +79,23 @@ pub struct Ui<Msg> {
     priv stale: Damage
     /// Toggles and progress bars on their way to a new value.
     priv glides: Map<str, Glide>
+    /// The open drop-down, and the line marked in its list, or -1.
+    priv dropped: Option<str>, priv mark: i64
+    /// It was opened, or the mark moved, since the last `show`.
+    priv opened: bool, priv marked: bool
+    /// The open dialogs, the topmost one last.
+    priv layers: Vec<Layer>
+    /// The notices declared now, by key and text.
+    priv notes: Map<str, Note>
+    /// The press began beside the topmost pop-up.
+    priv outside: bool
 }
+
+/// A dialog, and where focus and caret were before it opened.
+priv struct Layer { key: str, focus: Option<str>, caret: u64 }
+
+/// When a notice goes, and whether it is gone.
+@derive(Copy) priv struct Note { until: Option<u64> = .None, over: bool = false }
 
 /// `at` is fixed by each `show`, so that every part of a frame is painted from the same value.
 @derive(Copy) priv struct Glide { path: motion.Segment, from: u64, until: u64, at: f32 }
@@ -99,6 +117,7 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move font: Font) -> Ui<Msg> {
         shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
         swiped: .None, thrown: .None, flung: 0, caret: 0, before: .None, stale: move stale, glides: Map.new()
+        dropped: .None, mark: -1, opened: false, marked: false, layers: [], notes: Map.new(), outside: false
     }
 }
 
@@ -121,9 +140,78 @@ priv fn find_node<Msg>(u: Ui<Msg>, key: Option<str>) -> Option<u64> {
     .None
 }
 
-/// Lays the tree out above the keyboard, if that is open, and returns the part of the screen left for
-/// it. Closes the keyboard if the focus isn't in an input any more.
-priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut damage: Damage) -> IRect {
+/// How long a notice shows, and how much longer for each byte of it.
+priv const NOTICE: u64 = 4_000_000_000
+priv const PER_BYTE: u64 = 40_000_000
+
+priv fn note_of<Msg>(v: View<Msg>, i: u64) -> str { "${v.nodes[i].key}\n${v.nodes[i + 2].text}" }
+
+/// Which pop-ups of a new tree are open, and what that means for the focus.
+priv fn Ui.settle<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, now: Option<u64>) {
+    let notes: Map<str, Note> = Map.new()
+    let dialogs: Vec<u64> = []
+    for i in 0..v.nodes.len() {
+        if v.nodes[i].pop == .Dialog { dialogs.push(i) }
+        if v.nodes[i].pop != .Notice { continue }
+        let id = note_of(v, i)
+        let n = u.notes.lookup(id) ?? Note {}
+        if now is .Some(t) {
+            let until = n.until ?? t + NOTICE + PER_BYTE * v.nodes[i + 2].text.len()
+            n.until = .Some(until)
+            if t >= until { n.over = true }
+        }
+        v.nodes[i].on = !n.over
+        notes.insert(move id, n)
+    }
+    u.notes = move notes
+
+    // Focus goes back to where it was before the lowest dialog that closed.
+    let open: Vec<Layer> = []
+    let back: Option<(Option<str>, u64)> = .None
+    for l in std.mem.replace(mut u.layers, []) {
+        let still = false
+        for d in dialogs { if v.nodes[d].key == l.key { still = true } }
+        let (focus, caret) = back ?? (l.focus.clone(), l.caret)
+        if still { open.push(Layer { key: l.key.clone(), focus, caret }); back = .None } else { back = .Some((focus, caret)) }
+    }
+    if back is .Some(b) {
+        u.focus = b.0.clone()
+        u.caret = b.1
+        u.before = .None
+    }
+    for d in dialogs {
+        let known = false
+        for l in open { if l.key == v.nodes[d].key { known = true } }
+        if known { continue }
+        open.push(Layer { key: v.nodes[d].key.clone(), focus: u.focus.clone(), caret: u.caret })
+        // Whoever uses the keyboard sees where Enter goes. Without a focus, a ring would just be noise.
+        let had = u.focus.is_some()
+        u.focus = .None
+        u.before = .None
+        for i in d..v.nodes[d].end {
+            if !had || !v.nodes[i].is_stop() || u.focus.is_some() { continue }
+            u.focus = .Some(v.nodes[i].key.clone())
+            u.caret = v.nodes[i].text.len()
+        }
+        // A press under way was meant for what is below now.
+        u.cancel()
+    }
+    u.layers = move open
+
+    let line: Option<u64> = .None
+    if u.dropped is .Some(k) {
+        let from = if dialogs.is_empty() { 0 } else { dialogs[dialogs.len() - 1] }
+        for i in from..v.nodes.len() { if v.nodes[i].kind == .Drop && v.nodes[i].key == k && !v.nodes[i].items.is_empty() { line = .Some(i) } }
+    }
+    if line is .Some(i) {
+        u.mark = std.num.min(u.mark, v.nodes[i].items.len().to_i64() - 1)
+        v.drop_list(i, u.mark, u.theme.off)
+    } else { u.dropped = .None }
+}
+
+/// Lays the tree out above the keyboard, if that is open, and returns the parts of the screen left for
+/// the page and for pop-ups. Closes the keyboard if the focus isn't in an input any more.
+priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut damage: Damage) -> (IRect, IRect) {
     let field: Option<u64> = .None
     if u.board.open && u.focus is .Some(k) {
         for i in 0..v.nodes.len() { if v.nodes[i].kind == .Input && v.nodes[i].key == k { field = .Some(i) } }
@@ -137,21 +225,23 @@ priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut dam
     let (Option.Some(i), Option.Some(board)) = (field, u.board.at) else {
         u.board = Board {}
         v.layout(u.font, area)
-        return area
+        return (area, area)
     }
     let room = IRect { h: board.y - area.y, ..area }
+    let over = v.pop_of(i).is_some()
     if v.scrolls(i) {
-        v.layout(u.font, room)
+        // The page stays as it is below a dialog.
+        v.layout(u.font, if over { area } else { room }, .Some(room))
         if u.board.fresh { for (c, to) in reveals(u, v, i) { u.aim(v.nodes[c].key, end_of(v.nodes[c], u.font), to) } }
     } else {
         // Nothing around it scrolls, so the page moves up as a whole, as far as it must.
-        v.layout(u.font, area)
+        v.layout(u.font, area, .Some(room))
         let low = v.nodes[i].rect.y + v.nodes[i].rect.h + AROUND
         let lift = std.num.clamp(low - (room.y + room.h), 0, board.h)
-        for k in 0..v.nodes.len() { v.nodes[k].rect.y -= lift }
+        for k in 0..v.nodes[0].end { v.nodes[k].rect.y -= lift }
     }
     u.board.fresh = false
-    room
+    (if over { area } else { room }, room)
 }
 
 priv fn same<Msg>(a: Node<Msg>, b: Node<Msg>) -> bool {
@@ -162,6 +252,10 @@ priv fn same<Msg>(a: Node<Msg>, b: Node<Msg>) -> bool {
 /// Something is still moving: call `show` again soon, with a later time.
 pub fn Ui.is_moving<Msg>(u: Ui<Msg>) -> bool {
     if !u.glides.is_empty() { return true }
+    for i in 0..u.shown.nodes.len() {
+        // Until it goes.
+        if u.shown.nodes[i].pop == .Notice && u.shown.nodes[i].on && (u.notes.lookup(note_of(u.shown, i)) ?? Note {}).until.is_some() { return true }
+    }
     for i in 0..u.shown.nodes.len() { if roll_of(u, i).goal != roll_of(u, i).at || roll_of(u, i).path.is_some() { return true } }
     false
 }
@@ -173,15 +267,18 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     let v = move next
     let area = u.surface.bounds()
     let damage = std.mem.replace(mut u.stale, Damage.none())
-    let room = u.make_room(mut v, area, mut damage)
+    let was = u.focus.clone()
+    u.settle(mut v, now)
+    let (page, room) = u.make_room(mut v, area, mut damage)
     let limits: Vec<IRect> = []
     for i in 0..v.nodes.len() {
         let moved = false
+        if i > 1 && v.nodes[i - 2].pop == .Menu { u.show_mark(v.nodes[i]) }
         if v.nodes[i].kind == .List || v.nodes[i].kind == .Scroll {
             moved = u.step_roll(v.nodes[i].key, end_of(v.nodes[i], u.font), now)
             if v.nodes[i].kind == .Scroll { v.nodes[i].value = roll_by(u, v.nodes[i].key).at }
         }
-        v.place(i, room, mut limits)
+        v.place(i, u.font, page, room, mut limits)
         if moved { damage.add(v.nodes[i].seen) }
     }
     u.thrown = .None
@@ -205,6 +302,9 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     }
     damage = damage.clip(area)
     u.shown = move v
+    if was != u.focus {
+        for k in [was, u.focus.clone()] { if find_node(u, k) is .Some(i) { damage.add(u.shown.nodes[i].seen) } }
+    }
     u.step_glides(now, mut damage)
     damage = damage.clip(area)
     // The program may have shown another text than the one last edited.
@@ -273,11 +373,34 @@ fn Ui.along<Msg>(u: Ui<Msg>, i: u64, whole: i64, rest: i64) -> i64 {
 
 priv fn Ui.touch<Msg>(mut u: Ui<Msg>, i: u64) { u.stale.add(u.shown.nodes[i].seen) }
 
-priv fn hit<Msg>(v: View<Msg>, x: i64, y: i64) -> Option<u64> {
-    let i = v.nodes.len()
+/// The topmost pop-up that keeps everything below it from being used.
+priv fn top_of<Msg>(u: Ui<Msg>) -> Option<u64> {
+    let i = u.shown.nodes.len()
     while i > 0 {
         i -= 1
-        if v.nodes[i].is_stop() && v.nodes[i].seen.has(x, y) { return .Some(i) }
+        // A drop-down that was just closed is still in the tree.
+        if u.shown.nodes[i].pop == .Dialog || (u.shown.nodes[i].pop == .Menu && u.dropped.is_some()) { return .Some(i) }
+    }
+    .None
+}
+
+/// A pop-up is open that Escape is for: pass it on instead of ending the program.
+pub fn Ui.wants_escape<Msg>(u: Ui<Msg>) -> bool { u.dropped.is_some() || top_of(u).is_some() }
+
+/// The notice at a point, unless a dialog covers it.
+priv fn notice_at<Msg>(u: Ui<Msg>, x: i64, y: i64) -> Option<u64> {
+    for i in top_of(u) ?? 0..u.shown.nodes.len() {
+        if u.shown.nodes[i].pop == .Notice && u.shown.nodes[i + 1].seen.has(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hit<Msg>(u: Ui<Msg>, x: i64, y: i64) -> Option<u64> {
+    let i = u.shown.nodes.len()
+    let floor = top_of(u) ?? 0
+    while i > floor {
+        i -= 1
+        if u.shown.nodes[i].is_stop() && u.shown.nodes[i].seen.has(x, y) { return .Some(i) }
     }
     .None
 }
@@ -308,6 +431,14 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Up { x, y } => {
             if !std.mem.replace(mut u.down, false) { return .None }
             if u.board.presses[0].on { return u.key_up(0, x, y) }
+            if std.mem.replace(mut u.outside, false) {
+                // Not a drag, such as an attempt to scroll the page.
+                if (x - u.from.0).abs() > SLOP || (y - u.from.1).abs() > SLOP { return .None }
+                // The first tap beside a dialog only closes the keyboard.
+                if u.board.open { u.unfocus(); return .None }
+                if top_of(u) is .Some(p) && !u.shown.nodes[p + 1].seen.has(x, y) { return u.leave() }
+                return .None
+            }
             let was = std.mem.replace(mut u.pressed, .None)
             let held = std.mem.replace(mut u.held, .None)
             if u.on_bar && find_node(u, held) is .Some(i) { u.touch(i) }
@@ -315,8 +446,8 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             u.on_bar = false
             if u.dragged { return .None }
             // Only now, so that the page didn't move under this press.
-            if u.board.open && hit(u.shown, x, y) != find_node(u, u.focus) { u.unfocus() }
-            let .Some(i) = hit(u.shown, x, y) else { return .None }
+            if u.board.open && hit(u, x, y) != find_node(u, u.focus) { u.unfocus() }
+            let .Some(i) = hit(u, x, y) else { return .None }
             if !(was is .Some(k) && k == u.shown.nodes[i].key) { return .None }
             if u.shown.nodes[i].kind == .Input && u.waits() {
                 u.caret = u.caret_at(i, x)
@@ -327,9 +458,10 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             if u.shown.nodes[i].kind == .List {
                 let at = y - u.shown.nodes[i].rect.y - EDGE + scroll_of(u, i)
                 if at < 0 { return .None }
+                if u.dropped.is_some() { return u.choose(at / row_height(u.font)) }
                 return u.pick(i, at / row_height(u.font))
             }
-            u.send(i)
+            u.use_it(i)
         }
         .Also { x, y } => u.key_down(1, x, y)
         .AlsoMove { x, y } => { u.key_under(1, x, y); .None }
@@ -355,15 +487,17 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             .None
         }
         .Flick { speed } => { u.flung = -std.num.clamp(speed, -FASTEST, FASTEST); .None }
-        .Tab => { u.step_focus(true); .None }
-        .BackTab => { u.step_focus(false); .None }
-        .Activate => if find_node(u, u.focus) is .Some(i) { u.send(i) } else { .None }
+        .Tab => { u.dropped = .None; u.step_focus(true); .None }
+        .BackTab => { u.dropped = .None; u.step_focus(false); .None }
+        .Activate => if u.dropped.is_some() { u.choose(u.mark) } else if find_node(u, u.focus) is .Some(i) { u.use_it(i) } else { .None }
         .Char { c, again } => {
+            if u.dropped.is_some() { return if c == 32 && !again { u.choose(u.mark) } else { .None } }
             let .Some(i) = find_node(u, u.focus) else { return .None }
             if u.shown.nodes[i].kind == .Input { u.reveal(i); return u.replace(i, u.caret, u.caret, typed(c)) }
-            if c == 32 && !again { u.send(i) } else { .None }
+            if c == 32 && !again { u.use_it(i) } else { .None }
         }
         .Key { key } => {
+            if u.dropped.is_some() { u.move_mark(key); return .None }
             let .Some(i) = find_node(u, u.focus) else { u.page_key(.None, key); return .None }
             let kind = u.shown.nodes[i].kind
             let along = key == .Up || key == .Down || key == .PageUp || key == .PageDown
@@ -378,7 +512,7 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
                 _ => u.input_key(i, key)
             }
         }
-        .Escape => .None
+        .Escape => u.leave()
     }
 }
 
@@ -395,7 +529,15 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     u.flung = 0
     let typed = u.key_down(0, x, y)
     if u.board.presses[0].on { return move typed }
-    let at = hit(u.shown, x, y)
+    if notice_at(u, x, y) is .Some(i) {
+        u.notes.insert(note_of(u.shown, i), Note { over: true })
+        // That is all this press is for.
+        u.dragged = true
+        return .None
+    }
+    u.outside = top_of(u) is .Some(p) && !u.shown.nodes[p + 1].seen.has(x, y)
+    if u.outside { return .None }
+    let at = hit(u, x, y)
     // A tap moves focus only into and out of inputs: elsewhere a ring would just be noise.
     if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].kind == .Input && at != .Some(f) && !u.board.open {
         u.unfocus()
@@ -433,6 +575,7 @@ priv fn Ui.cancel<Msg>(mut u: Ui<Msg>) {
     u.on_bar = false
     u.finger = false
     u.down = false
+    u.outside = false
     for which in 0u64..2 {
         u.touch_key(which)
         u.board.presses[which] = Press {}
@@ -442,6 +585,51 @@ priv fn Ui.cancel<Msg>(mut u: Ui<Msg>) {
 /// For nodes with one fixed message.
 priv fn Ui.send<Msg: std.Clone>(u: Ui<Msg>, i: u64) -> Option<Msg> {
     match u.shown.nodes[i].act { .Send { msg } => .Some(msg.clone()), _ => .None }
+}
+
+/// What a tap or Enter does.
+priv fn Ui.use_it<Msg: std.Clone>(mut u: Ui<Msg>, i: u64) -> Option<Msg> {
+    if u.shown.nodes[i].kind != .Drop { return u.send(i) }
+    if u.shown.nodes[i].items.is_empty() { return .None }
+    u.dropped = .Some(u.shown.nodes[i].key.clone())
+    u.mark = u.shown.nodes[i].value
+    u.opened = true
+    .None
+}
+
+/// Closes the topmost pop-up, or says that it should be.
+priv fn Ui.leave<Msg: std.Clone>(mut u: Ui<Msg>) -> Option<Msg> {
+    if std.mem.replace(mut u.dropped, .None).is_some() { return .None }
+    let .Some(p) = top_of(u) else { return .None }
+    u.send(p)
+}
+
+/// Closes the open drop-down with item `to`, if there is one.
+priv fn Ui.choose<Msg: std.Clone>(mut u: Ui<Msg>, to: i64) -> Option<Msg> {
+    let .Some(i) = find_node(u, std.mem.replace(mut u.dropped, .None)) else { return .None }
+    if !u.shown.nodes[i].on { return u.pick(i, to) }
+    if to < 0 || to >= u.shown.nodes[i].items.len().to_i64() { return .None }
+    match u.shown.nodes[i].act { .Pick { make } => .Some(make(to.to_u64())), _ => .None }
+}
+
+/// Nothing is chosen before Enter.
+priv fn Ui.move_mark<Msg>(mut u: Ui<Msg>, key: Key) {
+    let .Some(i) = find_node(u, u.dropped) else { return }
+    if step_line(key, u.mark, u.shown.nodes[i].items.len().to_i64() - 1, 5) is .Some(to) { u.mark = to; u.marked = true }
+}
+
+/// Scrolls an open drop-down's list so that its mark shows: at once when it opens, then by and by.
+priv fn Ui.show_mark<Msg>(mut u: Ui<Msg>, list: Node<Msg>) {
+    let high = row_height(u.font)
+    let end = end_of(list, u.font)
+    let top = std.num.max(u.mark, 0) * high
+    let least = top + high - (list.rect.h - 2 * EDGE)
+    if u.opened {
+        let at = std.num.clamp(std.num.min(std.num.max(0, least), top), 0, end)
+        u.rolls.insert(list.key.clone(), Roll { goal: at, at })
+    } else if u.marked { u.aim(list.key, end, std.num.min(std.num.max(roll_by(u, list.key).goal, least), top)) }
+    u.opened = false
+    u.marked = false
 }
 
 priv fn Ui.unfocus<Msg>(mut u: Ui<Msg>) {
@@ -464,8 +652,9 @@ priv fn reveals<Msg>(u: Ui<Msg>, v: View<Msg>, i: u64) -> Vec<(u64, i64)> {
     let c = i
     let part = v.nodes[i].rect
     let inner: Option<IRect> = .None
-    while c != 0 {
-        c = v.nodes[c].parent
+    loop {
+        let .Some(p) = v.above(c) else { break }
+        c = p
         if v.nodes[c].kind != .Scroll { continue }
         let a = v.nodes[c].rect
         // An area inside this one is shown whole if it fits.
@@ -487,8 +676,13 @@ priv const AROUND: i64 = 8
 
 /// Keys that the focused node has no use for move the scroll area around it, or else the first one.
 priv fn Ui.page_key<Msg>(mut u: Ui<Msg>, focus: Option<u64>, key: Key) {
-    let c = focus ?? 0
-    while c != 0 && !(u.shown.nodes[c].kind == .Scroll && scroll_end(u, c) > 0) { c = u.shown.nodes[c].parent }
+    let floor = top_of(u) ?? 0
+    let c = focus ?? floor
+    if u.shown.nodes.is_empty() { return }
+    while !(u.shown.nodes[c].kind == .Scroll && scroll_end(u, c) > 0) {
+        let .Some(p) = u.shown.above(c) else { c = floor; break }
+        c = p
+    }
     while c < u.shown.nodes.len() && !(u.shown.nodes[c].kind == .Scroll && scroll_end(u, c) > 0) { c += 1 }
     if c >= u.shown.nodes.len() { return }
     let now = roll_of(u, c).goal
@@ -510,8 +704,9 @@ priv fn Ui.step_focus<Msg>(mut u: Ui<Msg>, forward: bool) {
     let stops: Vec<u64> = []
     let now: Option<u64> = .None
     let focused = find_node(u, u.focus)
-    for i in 0..u.shown.nodes.len() {
-        if !u.shown.nodes[i].is_stop() { continue }
+    for i in top_of(u) ?? 0..u.shown.nodes.len() {
+        // A drop-down's list is no stop of its own.
+        if !u.shown.nodes[i].is_stop() || (u.shown.pop_of(i) is .Some(p) && u.shown.nodes[p].pop == .Menu) { continue }
         if focused == .Some(i) { now = .Some(stops.len()) }
         stops.push(i)
     }
@@ -660,7 +855,8 @@ priv fn roll_of<Msg>(u: Ui<Msg>, i: u64) -> Roll { roll_by(u, u.shown.nodes[i].k
 /// that has reached its end leaves the wheel to the page around it.
 priv fn roller_at<Msg>(u: Ui<Msg>, x: i64, y: i64, by: i64) -> Option<u64> {
     let i = u.shown.nodes.len()
-    while i > 0 {
+    let floor = top_of(u) ?? 0
+    while i > floor {
         i -= 1
         let end = scroll_end(u, i)
         if end == 0 || !u.shown.nodes[i].seen.has(x, y) { continue }
@@ -676,7 +872,7 @@ priv fn scroll_of<Msg>(u: Ui<Msg>, i: u64) -> i64 { roll_of(u, i).at }
 
 /// The one at a point that a finger let go, and that hasn't come to rest.
 priv fn free_at<Msg>(u: Ui<Msg>, x: i64, y: i64) -> Option<u64> {
-    for i in 0..u.shown.nodes.len() { if roll_of(u, i).free && u.shown.nodes[i].seen.has(x, y) { return .Some(i) } }
+    for i in top_of(u) ?? 0..u.shown.nodes.len() { if roll_of(u, i).free && u.shown.nodes[i].seen.has(x, y) { return .Some(i) } }
     .None
 }
 
@@ -808,13 +1004,8 @@ priv fn Ui.pick<Msg>(mut u: Ui<Msg>, i: u64, to: i64) -> Option<Msg> {
     match u.shown.nodes[i].act { .Pick { make } => .Some(make(to.to_u64())), _ => .None }
 }
 
-priv fn Ui.list_key<Msg>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
-    let last = u.shown.nodes[i].items.len().to_i64() - 1
-    if last < 0 { return .None }
-    let high = row_height(u.font)
-    let room = u.shown.nodes[i].rect.h - 2 * EDGE
-    let page = std.num.max(room / high - 1, 1)
-    let now = u.shown.nodes[i].value
+/// The line a key goes to from line `now`, or `.None` for other keys.
+priv fn step_line(key: Key, now: i64, last: i64, page: i64) -> Option<i64> {
     let to = match key {
         .Up => now - 1
         .Down => now + 1
@@ -824,7 +1015,17 @@ priv fn Ui.list_key<Msg>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
         .End => last
         _ => return .None
     }
-    let to = std.num.clamp(to, 0, last)
+    .Some(std.num.clamp(to, 0, last))
+}
+
+priv fn Ui.list_key<Msg>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
+    let last = u.shown.nodes[i].items.len().to_i64() - 1
+    if last < 0 { return .None }
+    let high = row_height(u.font)
+    let room = u.shown.nodes[i].rect.h - 2 * EDGE
+    let page = std.num.max(room / high - 1, 1)
+    let now = u.shown.nodes[i].value
+    let .Some(to) = step_line(key, now, last, page) else { return .None }
     // Scroll just enough to see it.
     let top = to * high
     u.head_for(i, std.num.min(std.num.max(roll_of(u, i).goal, top + high - room), top))

@@ -197,6 +197,27 @@ Limits:
 - Programs that call `Screen.wait` instead of `Screen.next` get no `Held`, so delete doesn't repeat there.
 - With slow frames delete repeats once per frame.
 
+## Phase 10: pop-ups. Done headless and in QEMU, not yet on hardware
+
+Nothing could be drawn on top of a page before.
+
+- `View.choice` shows one of several items and opens the list of all; `View.menu` does the same for commands. The `Ui` keeps whether it is open, so a program needs no more code than for a list. It opens below its line, or above if there is more room. With keys, nothing is chosen before Enter.
+- `View.dialog` is a box in the middle of a dimmed page, declared for as long as it is open. Nothing below it can be tapped, scrolled or reached by Tab. Focus and caret go back to where they were. Dialogs can open further ones, and hold any widget. Too tall ones scroll.
+- `View.notice` is a short text at the bottom. It goes after about five seconds, or when tapped. Several stack up.
+- Escape closes the topmost pop-up. A program that ends on Escape must ask `Ui.wants_escape` first. So does a tap beside it; with the on-screen keyboard open, the first such tap closes only that.
+- Dialogs and notices are declared after the root node, not inside it. An assertion says so.
+
+`widgets` has a drop-down, and asks before it resets everything.
+
+Headless: random events, with dialogs and notices that come and go, repaint in parts exactly as in full. In QEMU 8.2, the new lane `popups` uses all three at 640x480 by finger and keys, compared with the headless render.
+
+Limits:
+
+- Pop-ups come and go at once, without a fade.
+- While a notice shows, the program wakes up for every frame, though nothing is painted.
+- Without a time in `show`, as in `hwtest`, a notice stays until it is tapped or no longer declared.
+- A menu's items are plain lines: no icons, no submenus, none greyed out.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

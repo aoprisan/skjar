@@ -3,7 +3,10 @@
 /// that captures, because Blood can't store one.
 namespace skjar
 
-@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Text, Button, Toggle, Check, Bar, Slider, List, Input, Scroll }
+@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Text, Button, Toggle, Check, Bar, Slider, List, Input, Scroll, Drop, Pop }
+
+/// What a `Pop` node is. It has the page's size, and its one child is what shows on top of the page.
+@derive(Copy, Eq, Show) pub enum Pop { None, Dialog, Menu, Notice }
 
 @derive(Copy, Eq, Show) pub enum Size { Fit, Fill, Px { n: i64 } }
 
@@ -19,19 +22,20 @@ pub enum Act<Msg> {
     Send { msg: Msg }
     /// A slider's new value.
     Slide { make: fn(i64) -> Msg }
-    /// The index of a list's item.
+    /// The index of a list's or drop-down's item.
     Pick { make: fn(u64) -> Msg }
     /// An input's whole new text.
     Edit { make: fn(move str) -> Msg }
 }
 
 pub struct Node<Msg> {
-    pub kind: Kind, pub key: str, pub parent: u64
+    pub kind: Kind, pub pop: Pop, pub key: str, pub parent: u64
     /// One past this node's last descendant.
     pub end: u64
     pub look: Box, pub text: str, pub on: bool
     /// 0..=max for a bar or slider; the selected index, or -1, for a list. A scroll area's `max` is
     /// its content's height, `value` how far it is scrolled, and `on` whether it has a scroll bar.
+    /// For a drop-down `on` means that it is a menu, and for a `Pop` that it shows.
     pub value: i64, pub max: i64
     pub items: Vec<str>
     pub act: Act<Msg>
@@ -41,7 +45,7 @@ pub struct Node<Msg> {
 }
 
 /// Whether Tab stops here and a tap means something.
-pub fn Node.is_stop<Msg>(n: Node<Msg>) -> bool { match n.act { .None => false, _ => true } }
+pub fn Node.is_stop<Msg>(n: Node<Msg>) -> bool { if n.kind == .Pop { return false }; match n.act { .None => false, _ => true } }
 
 pub struct View<Msg> { pub nodes: Vec<Node<Msg>>, priv open: Vec<u64> }
 
@@ -49,7 +53,7 @@ pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
     Node {
-        kind, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), on: false, value: 0, max: 0, items: [], act: move act
+        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), on: false, value: 0, max: 0, items: [], act: move act
         rect: IRect { x: 0, y: 0, w: 0, h: 0 }, seen: IRect { x: 0, y: 0, w: 0, h: 0 }
     }
 }
@@ -157,6 +161,98 @@ pub fn View.input<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(
     let _ = add(mut v, node(.Input, key, Box { w }, text, .Edit { make }))
 }
 
+/// One of `items`, shown as a line that opens the list of all. `Ui` keeps whether it is open.
+pub fn View.choice<Msg>(mut v: View<Msg>, key: str, w: Size, items: [str], selected: Option<u64>, make: fn(u64) -> Msg) {
+    let n = node(.Drop, key, Box { w }, "", .Pick { make })
+    n.items = items.to_vec()
+    n.value = match selected { .Some(i) if i < items.len() => i.to_i64(), _ => -1 }
+    let _ = add(mut v, move n)
+}
+
+/// Looks like a choice, but always shows `text`, and its items are commands.
+pub fn View.menu<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, items: [str], make: fn(u64) -> Msg) {
+    let n = node(.Drop, key, Box { w }, text, .Pick { make })
+    n.items = items.to_vec()
+    n.value = -1
+    n.on = true
+    let _ = add(mut v, move n)
+}
+
+priv fn pop_up<Msg>(mut v: View<Msg>, pop: Pop, key: str, look: Box, move act: Act<Msg>, body: (mut View<Msg>) -> ()) {
+    // A pop-up isn't part of the page: declare it after the root, not inside.
+    assert v.open.is_empty()
+    let n = node(.Pop, key, Box {}, "", move act)
+    n.pop = pop
+    n.on = true
+    let at = add(mut v, move n)
+    v.open.push(at)
+    group(mut v, .Scroll, "$key/panel", look, body)
+    v.open.truncate(0)
+    v.nodes[at].end = v.nodes.len()
+}
+
+/// A box in the middle of the screen, declared after the root for as long as it is open. Nothing
+/// below it can be used meanwhile. Escape and a tap beside it send `away`, or do nothing without one.
+/// Contents that are too tall scroll. Give `look` a width if there is a `text` inside.
+pub fn View.dialog<Msg>(mut v: View<Msg>, key: str, look: Box, move away: Option<Msg>, body: (mut View<Msg>) -> ()) {
+    let act: Act<Msg> = match move away { .Some(msg) => .Send { msg: move msg }, .None => .None }
+    pop_up(mut v, .Dialog, key, look, move act, body)
+}
+
+/// A short text at the bottom, declared after the root. It goes by itself after a few seconds, or when
+/// it is tapped, even if the program goes on declaring it; another key or text shows it anew. Without
+/// a time in `show` it stays.
+pub fn View.notice<Msg>(mut v: View<Msg>, key: str, text: str) {
+    pop_up(mut v, .Notice, key, Box { pad: 12, radius: 8 }, .None) { mut v =>
+        let _ = add(mut v, node(.Text, "", Box {}, "", .None))
+    }
+    // Not in the closure: Blood would take the view for a borrower of `text`.
+    let last = v.nodes.len() - 1
+    v.nodes[last].key = "$key/text"
+    v.nodes[last].text = text.clone()
+}
+
+/// The list of the open drop-down `under`. `Ui` adds it.
+fn View.drop_list<Msg>(mut v: View<Msg>, under: u64, mark: i64, edge: u32) {
+    let key = v.nodes[under].key.clone()
+    let items = v.nodes[under].items.clone()
+    let act: Act<Msg> = match v.nodes[under].act { .Pick { make } => .Pick { make }, _ => .None }
+    let n: Node<Msg> = node(.Pop, "$key/pop", Box {}, key, .None)
+    n.pop = .Menu
+    n.on = true
+    let at = add(mut v, move n)
+    v.nodes[at].end = at + 3
+    let frame: Node<Msg> = node(.Col, "$key/frame", Box { pad: RIND, radius: 9, bg: .Some(edge) }, "", .None)
+    let _ = add(mut v, move frame)
+    v.nodes[at + 1].parent = at
+    v.nodes[at + 1].end = at + 3
+    let list: Node<Msg> = node(.List, "$key/list", Box { w: .Fill, h: .Fill }, "", move act)
+    list.items = move items
+    list.value = mark
+    let _ = add(mut v, move list)
+    v.nodes[at + 2].parent = at + 1
+}
+
+/// Around an open drop-down's list.
+priv const RIND: i64 = 2
+/// Least room between a pop-up and the edge of the screen, and between two notices.
+priv const MARGIN: i64 = 16
+
+/// The node around this one. The root and pop-ups have none.
+fn View.above<Msg>(v: View<Msg>, i: u64) -> Option<u64> {
+    if i == 0 || v.nodes[i].kind == .Pop { .None } else { .Some(v.nodes[i].parent) }
+}
+
+/// The pop-up a node is in.
+fn View.pop_of<Msg>(v: View<Msg>, i: u64) -> Option<u64> {
+    let c = i
+    loop {
+        if v.nodes[c].kind == .Pop { return .Some(c) }
+        let .Some(p) = v.above(c) else { return .None }
+        c = p
+    }
+}
+
 priv fn fixed(s: Size, fit: i64) -> i64 { match s { .Px { n } => n, _ => fit } }
 
 /// Space inside a list's or input's edge.
@@ -168,11 +264,11 @@ priv fn row_height(font: Font) -> i64 { font.height() + 12 }
 /// What a scroll area's bar takes from its width.
 priv const BAR: i64 = 12
 
-/// Lays out as if nothing were scrolled. An area that turns out to need a scroll bar makes its
+/// Lays out as if nothing were scrolled. The page gets `area`, and pop-ups `room`. An area that turns out to need a scroll bar makes its
 /// children narrower, and so perhaps taller: then all of it is done again.
-pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
+pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: Option<IRect> = .None) {
     loop {
-        v.lay(font, area)
+        v.lay(font, area, room ?? area)
         let again = false
         for i in 0..v.nodes.len() {
             if v.nodes[i].kind != .Scroll || v.nodes[i].on || v.nodes[i].max <= v.nodes[i].rect.h { continue }
@@ -185,7 +281,14 @@ pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
 
 /// Moves what is inside a scroll area `i` up by its offset, and notes which part of each node is in view. Goes
 /// from the root down, one node at a time; `limits` holds where each node's children may show.
-fn View.place<Msg>(mut v: View<Msg>, i: u64, area: IRect, mut limits: Vec<IRect>) {
+fn View.place<Msg>(mut v: View<Msg>, i: u64, font: Font, area: IRect, room: IRect, mut limits: Vec<IRect>) {
+    if v.nodes[i].kind == .Pop {
+        // Only a dialog paints more than its box: it dims all the rest.
+        v.nodes[i].seen = if v.nodes[i].pop == .Dialog { area.cover(room) } else { IRect { x: 0, y: 0, w: 0, h: 0 } }
+        limits.push(if v.nodes[i].on { room } else { IRect { x: 0, y: 0, w: 0, h: 0 } })
+        if v.nodes[i].pop == .Menu { v.hang(i, font, room) }
+        return
+    }
     let limit = if i == 0 { area } else { limits[v.nodes[i].parent] }
     let r = v.nodes[i].rect
     let seen = r.clip(limit)
@@ -196,9 +299,43 @@ fn View.place<Msg>(mut v: View<Msg>, i: u64, area: IRect, mut limits: Vec<IRect>
     for c in i + 1..v.nodes[i].end { v.nodes[c].rect.y -= v.nodes[i].value }
 }
 
+/// Puts an open drop-down's list below its line, or above if there is more room. Only now is it known
+/// where that line is.
+priv fn View.hang<Msg>(mut v: View<Msg>, i: u64, font: Font, room: IRect) {
+    let a = v.nodes[i].rect
+    for k in 0..i { if v.nodes[k].key == v.nodes[i].text { a = v.nodes[k].rect } }
+    let widest: i64 = 0
+    for t in v.nodes[i + 2].items { widest = std.num.max(widest, font.width(t)) }
+    // What `paint_list` leaves beside its text.
+    let w = std.num.min(std.num.max(a.w, widest + 26 + 2 * EDGE + 2 * RIND), room.w)
+    let want = v.nodes[i + 2].items.len().to_i64() * row_height(font) + 2 * EDGE + 2 * RIND
+    let below = room.y + room.h - (a.y + a.h) - 4
+    let above = a.y - room.y - 4
+    let under = want <= below || below >= above
+    let h = std.num.clamp(want, 0, std.num.max(if under { below } else { above }, 0))
+    let r = IRect { x: std.num.clamp(a.x, room.x, room.x + room.w - w), y: if under { a.y + a.h + 4 } else { a.y - 4 - h }, w, h }
+    v.nodes[i + 1].rect = r
+    v.nodes[i + 2].rect = IRect { x: r.x + RIND, y: r.y + RIND, w: r.w - 2 * RIND, h: r.h - 2 * RIND }
+}
+
+/// Dialogs go to the middle, notices to the bottom, one above the other. No larger than there is room.
+priv fn View.float<Msg>(mut v: View<Msg>, p: u64, across: bool, room: IRect, mut low: i64) {
+    v.nodes[p].rect = room
+    if v.nodes[p].pop == .Menu { return }
+    let c = p + 1
+    let most = std.num.max((if across { room.w } else { room.h }) - 2 * MARGIN, 0)
+    let long = if v.nodes[c].fills(across) { most } else { std.num.min(v.nodes[c].long(across), most) }
+    let start = (if across { room.x + (room.w - long) / 2 } else { room.y + (room.h - long) / 2 })
+    if !across && v.nodes[p].pop == .Notice && v.nodes[p].on {
+        start = low - long
+        low = start - MARGIN / 2
+    }
+    v.nodes[c].put(across, start, long)
+}
+
 /// Widths first, since the height of text depends on them; then heights. Each from the leaves up,
 /// then from the root down. `.Fill` children share what the others leave.
-priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
+priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: IRect) {
     if v.nodes.is_empty() { return }
     for i in 0..v.nodes.len() { v.nodes[i].rect = IRect { x: 0, y: 0, w: 0, h: 0 } }
     for across in [true, false] {
@@ -217,8 +354,10 @@ priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
             v.nodes[0].rect.y = area.y
             v.nodes[0].rect.h = area.h
         }
+        let low = room.y + room.h - MARGIN
         for p in 0..v.nodes.len() {
             let kind = v.nodes[p].kind
+            if kind == .Pop { v.float(p, across, room, mut low) }
             if kind == .Col || kind == .Row || kind == .Scroll { if across == (kind == .Row) { v.line_up(p, across) } else { v.stretch(p, across) } }
         }
     }
@@ -233,9 +372,20 @@ priv fn View.fit_width<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
         .Row => v.around(i, true)
         .Col => v.around(i, true)
         .Scroll => v.around(i, true) + if v.nodes[i].on { BAR } else { 0 }
+        .Text if v.nodes[i].look.w == .Fit => widest_of(font, v.nodes[i].text.lines())
+        .Drop => std.num.max(widest_of(font, v.nodes[i].items), font.width(v.nodes[i].text)) + 2 * PAD + HANDLE
         _ => 200
     }
 }
+
+priv fn widest_of(font: Font, lines: [str]) -> i64 {
+    let most: i64 = 0
+    for l in lines { most = std.num.max(most, font.width(l)) }
+    most
+}
+
+/// Room for the triangle at the right of a drop-down.
+priv const HANDLE: i64 = 24
 
 /// Only once the widths are known.
 priv fn View.fit_height<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
@@ -249,6 +399,8 @@ priv fn View.fit_height<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
         .Slider => 24
         .List => 5 * row_height(font) + 2 * EDGE
         .Input => font.height() + 20
+        .Drop => font.height() + 20
+        .Pop => 0
         .Col => v.around(i, false)
         .Scroll => v.around(i, false)
         .Row => v.around(i, false)
@@ -295,7 +447,7 @@ priv fn View.stretch<Msg>(mut v: View<Msg>, p: u64, across: bool) {
     for c in v.children(p) {
         let long = v.nodes[c].long(across)
         if v.nodes[c].fills(across) { long = room }
-        if across && v.nodes[c].kind == .Label { long = std.num.clamp(long, 0, std.num.max(room, 0)) }
+        if across && (v.nodes[c].kind == .Label || v.nodes[c].kind == .Text) { long = std.num.clamp(long, 0, std.num.max(room, 0)) }
         // Rows centre their children, which is what a label beside a toggle wants.
         v.nodes[c].put(across, if across { start } else { start + (room - long) / 2 }, long)
     }
@@ -304,11 +456,11 @@ priv fn View.stretch<Msg>(mut v: View<Msg>, p: u64, across: bool) {
 /// Whether a scroll area is around a node.
 fn View.scrolls<Msg>(v: View<Msg>, i: u64) -> bool {
     let c = i
-    while c != 0 {
-        c = v.nodes[c].parent
+    loop {
+        let .Some(p) = v.above(c) else { return false }
+        c = p
         if v.nodes[c].kind == .Scroll { return true }
     }
-    false
 }
 
 priv fn View.children<Msg>(v: View<Msg>, p: u64) -> Vec<u64> {

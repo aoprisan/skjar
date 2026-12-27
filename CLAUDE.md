@@ -28,7 +28,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, spell events for headless runs |
 | `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on. Pure |
-| `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, and what each widget does with an event |
+| `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, pop-ups, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
 | `apps/hwtest/work.blood` | The processor, memory and disk tests, in slices of about 20 ms |
@@ -62,3 +62,4 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 19. **`Node.rect` is where a node is, `Node.seen` the part in view.** Hits, damage and clips use `seen`; both are screen positions, already scrolled by `show`.
 20. **`Event.Finger` comes before a finger's `Down`**, never before a mouse's. With the on-screen keyboard, focus changes on `Up`: the page moves when it opens or closes, and must not do so under a press.
 21. **A press may end in `Cancel`** instead of `Up`: whatever drops a device or its records must send it. What repeats while held relies on it.
+22. **A `Pop` node is a root of its own**, after the page's: walk up with `View.above`, never `parent` until 0. Whatever a pointer or Tab can reach starts at `top_of`.
