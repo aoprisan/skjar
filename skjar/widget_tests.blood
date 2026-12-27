@@ -256,7 +256,12 @@ test "after any events, partial repaints equal one full repaint" {
                 for _ in 0..t.uint_span(1, 3) {
                     let x = t.uint_span(0, 260).to_i64()
                     let y = t.uint_span(0, 380).to_i64()
-                    let e: Event = match t.uint_span(0, 8) {
+                    let e: Event = match t.uint_span(0, 13) {
+                        9 => .Also { x, y }
+                        10 => .AlsoMove { x, y }
+                        11 => .AlsoUp { x, y }
+                        12 => .Held { ms: t.uint_span(0, 1000) }
+                        13 => if t.uint_span(0, 3) == 0 { .Cancel } else { .Held { ms: 900 } }
                         8 => .Finger
                         7 => .Flick { speed: t.uint_span(0, 4000).to_i64() - 2000 }
                         6 => .Scroll { x, y, by: t.uint_span(0, 2).to_i64() * 9 - 9 }

@@ -5,7 +5,7 @@ A small, Linux-only sibling of [fbui](https://github.com/aoprisan/fbui).
 
 ![Every widget](docs/widgets.png)
 
-**Status: Phase 8.** Eight widgets: label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group. In QEMU they run on a DRM display by mouse, touch and keyboard. The UI switches consoles and gives the text console back after a crash. A first real use, a bootable hardware test, runs in QEMU too. It has not run on real hardware yet. See `PLAN.md`.
+**Status: Phase 9.** Eight widgets: label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group. In QEMU they run on a DRM display by mouse, touch and keyboard. The UI switches consoles and gives the text console back after a crash. A first real use, a bootable hardware test, runs in QEMU too. It has not run on real hardware yet. See `PLAN.md`.
 
 ```blood
 fn draw(s: State, mut v: skjar.View<Msg>) {

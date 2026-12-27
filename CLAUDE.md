@@ -61,3 +61,4 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 18. A made-up HID device in `tools/qemu.py` must report a lifting finger once more, without its tip. The kernel ignores one that just vanishes.
 19. **`Node.rect` is where a node is, `Node.seen` the part in view.** Hits, damage and clips use `seen`; both are screen positions, already scrolled by `show`.
 20. **`Event.Finger` comes before a finger's `Down`**, never before a mouse's. With the on-screen keyboard, focus changes on `Up`: the page moves when it opens or closes, and must not do so under a press.
+21. **A press may end in `Cancel`** instead of `Up`: whatever drops a device or its records must send it. What repeats while held relies on it.

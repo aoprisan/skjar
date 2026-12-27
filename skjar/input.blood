@@ -81,8 +81,10 @@ pub struct Decoder {
     /// so these outlive the contact. Devices without slots use the first.
     pub x: [i32; 64] = [0; 64], pub y: [i32; 64] = [0; 64]
     pub slot: i32 = 0
-    /// The slot of the finger that acts as the pointer. Others are ignored until it lifts.
+    /// The slot of the finger that acts as the pointer until it lifts.
     priv finger: Option<u64> = .None
+    /// One more finger. Any others are ignored.
+    priv second: Second = Second {}
     priv dx: i64 = 0, priv dy: i64 = 0, priv wheel: i64 = 0, priv moved: bool = false
     priv starts: bool = false, priv ends: bool = false, priv down: bool = false
     priv skipping: bool = false
@@ -92,6 +94,11 @@ pub struct Decoder {
     /// Of the press, or of two fingers on a touchpad.
     priv pace: Pace = Pace {}
 }
+
+/// A finger besides the one that acts as the pointer. It may outlast that one, and then the next to
+/// land is the pointer.
+@derive(Copy, Eq, Show)
+priv struct Second { slot: Option<u64> = .None, x: i64 = 0, y: i64 = 0, starts: bool = false, ends: bool = false, down: bool = false }
 
 /// How fast something moves up or down, by the kernel's clock and so whatever the program is busy
 /// with: over the last 50 to 100 ms, or since it last started to move.
@@ -162,6 +169,7 @@ pub fn Decoder.feed(mut d: Decoder, mut s: Seat, e: InputEvent, mut out: Vec<Eve
         0 => {
             if e.code == 0 { d.flush(mut s, mut out) }
             if e.code == 3 { // SYN_DROPPED: a press under way is forgotten, not clicked
+                if d.down || d.second.down { out.push(.Cancel) }
                 if d.pad.owes_end { out.push(.Scroll { x: s.x, y: s.y, by: 0 }) }
                 d = Decoder { how: d.how, ax: d.ax, ay: d.ay, x: d.x, y: d.y, slot: d.slot, skipping: true }
                 s.let_go()
@@ -201,11 +209,15 @@ priv fn Decoder.absolute(mut d: Decoder, code: u16, v: i32) {
             d.pad.count = 0
         } else {
             let ours = d.finger == .Some(at)
-            if v < 0 {
+            if d.second.slot == .Some(at) {
+                if v < 0 { d.second.ends = true } else if d.second.ends { d.second.starts = true }
+            } else if v < 0 {
                 if ours { d.ends = true }
             } else if d.finger.is_none() || (ours && d.ends) {
                 d.finger = .Some(at)
                 d.starts = true
+            } else if !ours && d.second.slot.is_none() {
+                d.second = Second { slot: .Some(at), starts: true }
             }
         }
         _ => {}
@@ -225,8 +237,7 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     let at: Option<u64> = if d.how == .Touch { d.finger } else if d.moved { .Some(0) } else { .None }
     if at is .Some(i) {
         // Mouse movement, above, isn't turned: the hand follows the picture.
-        let (w, h) = s.turn.size(s.w, s.h)
-        let (x, y) = s.turn.undo().place(w, h, d.ax.scale(d.x[i], w), d.ay.scale(d.y[i], h))
+        let (x, y) = d.place(s, i)
         s.point(x, y)
         s.cursor = d.how == .Tablet
     }
@@ -250,6 +261,30 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     d.starts = false
     d.ends = false
     if !d.down { d.finger = .None }
+    if d.second.slot is .Some(i) { d.follow_second(s, i, mut out) }
+}
+
+/// Where on the upright screen the finger in a slot is.
+priv fn Decoder.place(d: Decoder, s: Seat, i: u64) -> (i64, i64) {
+    let (w, h) = s.turn.size(s.w, s.h)
+    s.turn.undo().place(w, h, d.ax.scale(d.x[i], w), d.ay.scale(d.y[i], h))
+}
+
+/// The same as for the first finger, but the pointer stays where it is.
+priv fn Decoder.follow_second(mut d: Decoder, s: Seat, i: u64, mut out: Vec<Event>) {
+    let p = d.second
+    let (x, y) = d.place(s, i)
+    x = std.num.clamp(x, 0, std.num.max(s.w - 1, 0))
+    y = std.num.clamp(y, 0, std.num.max(s.h - 1, 0))
+    if p.down && (x, y) != (p.x, p.y) && !(p.ends && p.starts) { out.push(.AlsoMove { x, y }) }
+    if p.ends && p.down { out.push(.AlsoUp { x: if p.starts { p.x } else { x }, y: if p.starts { p.y } else { y } }); p.down = false; p.ends = false }
+    if p.starts && !p.down { out.push(.Also { x, y }); p.down = true }
+    if p.ends && p.down { out.push(.AlsoUp { x, y }); p.down = false }
+    p.x = x
+    p.y = y
+    p.starts = false
+    p.ends = false
+    d.second = if p.down { p } else { Second {} }
 }
 
 /// A tap is over within this many microseconds, and moves less than this many thousandths of a

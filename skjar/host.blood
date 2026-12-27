@@ -28,7 +28,7 @@ pub fn Ended.status(e: Ended) -> u8 {
 }
 
 /// How long the program goes on without input.
-@derive(Copy) pub struct Patience { priv limit_ns: u64, priv last: u64 }
+@derive(Copy) pub struct Patience { priv limit_ns: u64, priv last: u64, priv hold: Hold = Hold {} }
 
 /// 0 is for ever.
 pub fn Patience.new(limit_ns: u64) -> Patience needs { std.sys.Clock } { Patience { limit_ns, last: std.sys.Clock.now() } }
@@ -45,12 +45,48 @@ pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false) -> Option
     let timed = p.limit_ns > 0 && !away
     if timed && idle >= p.limit_ns { return .None }
     let left: Option<u64> = if timed { .Some(p.limit_ns - idle) } else { .None }
+    if !away && p.hold.left(std.sys.Clock.now()) is .Some(ns) { left = .Some(std.num.min(left ?? ns, ns)) }
     // With a flip on its way the display itself sets the pace.
     if soon && s.is_ready() { left = .Some(std.num.min(left ?? FRAME, FRAME)) }
     let seat = s.seat
     let events = s.wait(left)?
     if away || s.seat != seat || !events.is_empty() { p.last = std.sys.Clock.now() }
+    // Not input: a finger that rests on the screen for ever doesn't keep the program going.
+    if p.hold.hear(events, std.sys.Clock.now()) is .Some(ms) { events.push(.Held { ms }) }
     .Some(move events)
+}
+
+/// Tells how long a press has been going on. No device does: the kernel is silent while a finger rests.
+@derive(Copy, Eq, Show)
+struct Hold {
+    first: bool = false, second: bool = false
+    /// When the latest press began, and when that was last told.
+    from: u64 = 0, told: u64 = 0
+}
+
+/// Between two `Held`, in nanoseconds.
+priv const BEAT: u64 = 50_000_000
+
+/// Until the next `Held` is due.
+fn Hold.left(h: Hold, now: u64) -> Option<u64> {
+    if h.first || h.second { .Some(BEAT - std.num.min(now.saturating_sub(h.told), BEAT)) } else { .None }
+}
+
+/// Takes what just happened, and returns the milliseconds for a `Held` if one is due.
+fn Hold.hear(mut h: Hold, events: [Event], now: u64) -> Option<u64> {
+    for e in events {
+        match e {
+            .Down { .. } => { h = Hold { first: true, second: h.second, from: now, told: now } }
+            .Also { .. } => { h = Hold { first: h.first, second: true, from: now, told: now } }
+            .Up { .. } => h.first = false
+            .AlsoUp { .. } => h.second = false
+            .Cancel => h = Hold {}
+            _ => {}
+        }
+    }
+    if h.left(now) != .Some(0) { return .None }
+    h.told = now
+    .Some(now.saturating_sub(h.from) / 1_000_000)
 }
 
 /// A sixtieth of a second.

@@ -10,6 +10,11 @@ struct Cap { cell: IRect, text: str, tap: Tap }
 /// `Once` is for the next letter only.
 @derive(Copy, Eq, Show) enum Shift { Off, Once, Lock }
 
+/// A press that began on the keyboard. `spent` once its key was typed because the other finger came
+/// down, `repeated` once holding it did something. Lifting then does nothing.
+@derive(Copy, Eq, Show)
+struct Press { on: bool = false, over: Option<u64> = .None, spent: bool = false, repeated: bool = false }
+
 @derive(Copy, Eq, Show)
 struct Board {
     open: bool = false
@@ -19,8 +24,10 @@ struct Board {
     page: u64 = 0, shift: Shift = .Off
     /// Where it was painted last.
     at: Option<IRect> = .None
-    /// A press began on it, and is over this key now.
-    pressed: bool = false, over: Option<u64> = .None
+    /// The first finger's, or the mouse's, and the second finger's.
+    presses: [Press; 2] = [Press {}; 2]
+    /// How long the latest press had gone on when last heard, and when it came to its key.
+    ms: u64 = 0, since: u64 = 0
 }
 
 /// Kept free above and below the four rows.

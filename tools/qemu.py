@@ -791,6 +791,36 @@ def typing(t):
     t.g.press("x")
     done.append("type:x")
     t.logs("a real keyboard types too", "name skjarqAx,")
+    # Two thumbs, each landing before the other has lifted. The digits are still up: 1, 2, 3, 4.
+    keys = [(x, 216) for x in (32, 96, 160, 224)]
+    finger(0, "begin", keys[0])
+    finger(1, "begin", keys[1])
+    finger(0, "end")
+    finger(0, "begin", keys[2])
+    finger(1, "end")
+    finger(1, "begin", keys[3])
+    finger(0, "end")
+    finger(1, "end")
+    done.append("type:1234")
+    t.logs("two thumbs that overlap type every digit, in order", "name skjarqAx1234,")
+    t.sees("and no key stays lit", frame("typing-thumbs"))
+    # Long enough that some is left when the finger lifts.
+    t.g.type("z" * 60)
+    done.append("type:" + "z" * 60)
+    full = "skjarqAx1234" + "z" * 60
+    t.logs("a long text", f"name {full},")
+
+    def name():
+        return re.findall(r"name (\w*), on", t.g.sh("sleep 1; tail -n 1 /tmp/log"))[-1]
+
+    finger(0, "begin", back)
+    time.sleep(1.5)
+    finger(0, "end")
+    left = name()
+    t.check(f"delete repeats while a finger rests on it: {len(full)} letters, then {len(left)}", len(left) < len(full) - 5 and full.startswith(left))
+    t.check("and stops when it lifts", left != "" and name() == left)
+    done.extend(["backspace"] * (len(full) - len(left)))
+    t.sees("the screen agrees", frame("typing-deleted"))
     tap(ready)
     t.sees("Done closes it", frame("typing3"))
     t.g.press("esc")

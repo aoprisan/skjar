@@ -196,12 +196,13 @@ pub fn Screen.wait(mut s: Screen, timeout_ns: Option<u64>) -> Vec<Event>
                     s.unplug(i)
                     // It will never say that the keys held on it came up.
                     s.seat.let_go()
+                    out.push(.Cancel)
                 }
             }
         }
     }
     // Last: switching consoles replaces the devices the other tokens stand for.
-    if told { s.switched()? }
+    if told { s.switched(mut out)? }
     if s.seat.vt is .Some(vt) {
         s.seat.vt = .None
         // The kernel then asks us to leave, like for any other switch. A console that doesn't exist is refused.
@@ -210,7 +211,7 @@ pub fn Screen.wait(mut s: Screen, timeout_ns: Option<u64>) -> Vec<Event>
     out
 }
 
-priv fn Screen.switched(mut s: Screen)
+priv fn Screen.switched(mut s: Screen, mut out: Vec<Event>)
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
@@ -220,6 +221,7 @@ priv fn Screen.switched(mut s: Screen)
             .None => return
             .Some(.Usr1) => if !s.away {
                 for i in 0..s.devices.len() { s.unplug(i) }
+                out.push(.Cancel)
                 s.display.leave()?
                 s.away = true
                 let _ = Kernel.value(s.tty, VT_RELDISP, 1) catch { std.os.Errno { code } => fail ScreenError { what: .Console, code } }

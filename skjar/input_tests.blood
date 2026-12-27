@@ -22,14 +22,15 @@ test "mouse: moves add up, stop at the edges, and the button acts where they end
     assert play(mut d, mut s, [(2, 0, -9), (0, 0, 0)]).is_empty()
 }
 
-test "touch: one finger points, the others are ignored" {
+test "touch: one finger points, whatever another one does" {
     let d = device(.Touch)
     let s = Seat.new(1001, 1001)
     let down: Vec<(u16, u16, i32)> = [(3, 0x2f, 0), (3, 0x39, 7), (3, 0x35, 10), (3, 0x36, 20), (1, 0x14a, 1), (0, 0, 0)]
     assert play(mut d, mut s, down) == [Event.Finger, .Down { x: 10, y: 20 }]
     assert !s.cursor
-    assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 8), (3, 0x35, 900), (3, 0x36, 900), (0, 0, 0)]).is_empty()
-    assert play(mut d, mut s, [(3, 0x39, -1), (0, 0, 0)]).is_empty()
+    assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 8), (3, 0x35, 900), (3, 0x36, 900), (0, 0, 0)]) == [Event.Also { x: 900, y: 900 }]
+    assert play(mut d, mut s, [(3, 0x39, -1), (0, 0, 0)]) == [Event.AlsoUp { x: 900, y: 900 }]
+    assert (s.x, s.y) == (10, 20)
     assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x35, 30), (3, 0x39, -1), (0, 0, 0)]) == [Event.Move { x: 30, y: 20 }, .Up { x: 30, y: 20 }]
 }
 
@@ -113,7 +114,7 @@ test "after lost records a press is forgotten, not clicked, and the device is as
     let d = device(.Touch)
     let s = Seat.new(1001, 1001)
     let _ = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, 40), (3, 0x36, 50), (0, 0, 0)])
-    assert play(mut d, mut s, [(0, 3, 0), (3, 0x39, -1), (1, 28, 1)]).is_empty()
+    assert play(mut d, mut s, [(0, 3, 0), (3, 0x39, -1), (1, 28, 1)]) == [Event.Cancel]
     assert !d.stale
     assert play(mut d, mut s, [(0, 0, 0), (3, 0x39, -1), (0, 0, 0)]).is_empty()
     assert d.stale
@@ -155,8 +156,13 @@ test "fuzz: any records keep the pointer on the screen and pair every press with
         }
         let down = false
         let rolling = false
+        let also = false
         for e in out {
             match e {
+                .Also { x, y } => { if also || x < 0 || y < 0 || x >= s.w || y >= s.h { good = false }; also = true }
+                .AlsoMove { x, y } => if !also || x < 0 || y < 0 || x >= s.w || y >= s.h { good = false }
+                .AlsoUp { .. } => { if !also { good = false }; also = false }
+                .Cancel => { down = false; also = false }
                 .Flick { speed } => if speed.abs() > 100_000 * 200 { good = false }
                 .Scroll { by, .. } => { if by == 0 && !rolling { good = false }; rolling = by != 0 }
                 // A press may go unanswered (lost records) but no release comes from nowhere.
@@ -287,4 +293,36 @@ test "a finger's speed is what it was just before it lifted, and none after a re
             assert speed > 1500 && speed < 2100
         }
     }
+}
+
+test "touch: a second finger is reported on its own, outlasts the first, and a third is ignored" {
+    let d = device(.Touch)
+    let s = Seat.new(1001, 1001)
+    let _ = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, 40), (3, 0x36, 50), (0, 0, 0)])
+    assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 2), (3, 0x35, 700), (3, 0x36, 600), (0, 0, 0)]) == [Event.Also { x: 700, y: 600 }]
+    assert (s.x, s.y) == (40, 50)
+    assert play(mut d, mut s, [(3, 0x2f, 2), (3, 0x39, 3), (3, 0x35, 9), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)]).is_empty()
+    assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x35, 710), (0, 0, 0)]) == [Event.AlsoMove { x: 710, y: 600 }]
+    // The first lifts and comes back while the second stays.
+    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x39, -1), (0, 0, 0), (3, 0x39, 4), (0, 0, 0)])
+        == [Event.Up { x: 40, y: 50 }, .Finger, .Down { x: 40, y: 50 }]
+    assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, -1), (0, 0, 0)]) == [Event.AlsoUp { x: 710, y: 600 }]
+    // Down and up within one packet, at the same place.
+    assert play(mut d, mut s, [(3, 0x39, 5), (3, 0x39, -1), (0, 0, 0)]) == [Event.Also { x: 710, y: 600 }, .AlsoUp { x: 710, y: 600 }]
+}
+
+test "a press is told every 50 ms how long it has gone on, until it ends" {
+    let ms: u64 = 1_000_000
+    let h = Hold {}
+    assert h.left(5 * ms).is_none() && h.hear([Event.Tab], 5 * ms).is_none()
+    assert h.hear([Event.Down { x: 1, y: 1 }], 100 * ms).is_none()
+    assert h.left(120 * ms) == .Some(30 * ms) && h.hear([], 120 * ms).is_none()
+    assert h.left(170 * ms) == .Some(0) && h.hear([], 170 * ms) == .Some(70)
+    assert h.left(170 * ms) == .Some(50 * ms)
+    // Another finger starts over, and is the one that counts even once the first has lifted.
+    assert h.hear([Event.Also { x: 1, y: 1 }], 200 * ms).is_none()
+    assert h.hear([Event.Up { x: 1, y: 1 }], 260 * ms) == .Some(60)
+    assert h.hear([Event.AlsoUp { x: 1, y: 1 }], 320 * ms).is_none() && h.left(900 * ms).is_none()
+    let _ = h.hear([Event.Down { x: 1, y: 1 }], 1000 * ms)
+    assert h.hear([Event.Cancel], 1100 * ms).is_none() && h.left(1200 * ms).is_none()
 }

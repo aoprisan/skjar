@@ -92,7 +92,7 @@ priv fn Ui.paint_board<Msg>(mut u: Ui<Msg>, r: IRect, damage: IRect) {
         u.surface.clip = c.clip(damage)
         if u.surface.clip.is_empty() { continue }
         let plain = match caps[i].tap { .Type { .. } => t.off, _ => t.bg }
-        let lit = u.board.over == .Some(i) || (caps[i].tap == .Shift && u.board.shift != .Off)
+        let lit = u.board.presses[0].over == .Some(i) || u.board.presses[1].over == .Some(i) || (caps[i].tap == .Shift && u.board.shift != .Off)
         u.surface.fill_round(inset(c, 2), 6, if lit { t.accent } else { plain })
         let text = u.font.cut(caps[i].text, c.w - 6)
         let _ = u.surface.text(u.font, c.x + (c.w - u.font.width(text)) / 2, c.y + (c.h - u.font.height()) / 2, text, t.text)

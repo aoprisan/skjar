@@ -177,10 +177,25 @@ Headless: every key is found at each of its corners on four screen sizes and all
 
 Limits:
 
-- Holding `←` doesn't repeat, and a second finger is ignored, so very fast typing with two thumbs loses letters.
 - US layout only. Letters such as `ă` or `ș` need another font file, too.
 - It opens for a finger even if a real keyboard is connected.
 - It comes and goes at once, without a glide.
+
+## Phase 9: two thumbs, and a delete key that repeats. Done headless and in QEMU, not yet on hardware
+
+- When a finger comes down on the on-screen keyboard while another is still on it, the first one's key is typed at once. So thumbs that overlap lose no letter and swap none. Shift held by one thumb capitalises what the other types.
+- Delete repeats after 0.4 s, up to 20 times a second. Other keys don't repeat.
+- The second finger has events of its own (`Also`, `AlsoMove`, `AlsoUp`), which only the keyboard uses. Everywhere else it is still ignored.
+- The kernel says nothing while a finger rests, so `Screen.next` sends `Held` every 50 ms. It doesn't count as input: a program that ends without input still does.
+- `Cancel` ends all presses when a device is pulled out, records are lost, or another console shows. Before, a press could stay stuck; now it could also have gone on deleting.
+
+Headless: overlapping thumbs, holding, sliding off and lost devices, and random events of all these kinds. In QEMU 8.2, the lane `typing` overlaps two fingers over four keys, and holds delete.
+
+Limits:
+
+- A third finger is ignored.
+- Programs that call `Screen.wait` instead of `Screen.next` get no `Held`, so delete doesn't repeat there.
+- With slow frames delete repeats once per frame.
 
 ## Known limits today
 

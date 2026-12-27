@@ -11,6 +11,14 @@ namespace skjar
     /// Only while pressed.
     Move { x: i64, y: i64 }
     Up { x: i64, y: i64 }
+    /// A second finger, while the first is down or after it lifted. Only the on-screen keyboard uses it.
+    Also { x: i64, y: i64 }
+    AlsoMove { x: i64, y: i64 }
+    AlsoUp { x: i64, y: i64 }
+    /// The latest `Down` or `Also` has gone on for this many milliseconds. Comes again and again.
+    Held { ms: u64 }
+    /// How the presses under way end will never be known, as after a device was pulled out.
+    Cancel
     /// Mouse wheel notches; positive is away from the user, which scrolls up.
     Wheel { x: i64, y: i64, steps: i64 }
     /// Two fingers on a touchpad moved this many pixels down, and what is under the pointer goes with
@@ -44,6 +52,8 @@ pub struct Ui<Msg> {
     priv board: Board
     /// The next press is a finger's, and the last one was.
     priv finger: bool, priv touched: bool
+    /// A press is under way, wherever it began.
+    priv down: bool
     priv shown: View<Msg>, priv focus: Option<str>
     /// The node a press began on, and where.
     priv pressed: Option<str>, priv from: (i64, i64)
@@ -85,7 +95,7 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move font: Font) -> Ui<Msg> {
     let surface = Surface.new(w, h)
     let stale = Damage.of(surface.bounds())
     Ui {
-        surface: move surface, font: move font, theme: Theme {}, on_screen_keys: true, board: Board {}, finger: false, touched: false
+        surface: move surface, font: move font, theme: Theme {}, on_screen_keys: true, board: Board {}, finger: false, touched: false, down: false
         shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
         swiped: .None, thrown: .None, flung: 0, caret: 0, before: .None, stale: move stale, glides: Map.new()
@@ -279,10 +289,11 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Finger => { u.finger = true; .None }
         .Down { x, y } => {
             u.touched = std.mem.replace(mut u.finger, false)
+            u.down = true
             u.press(x, y)
         }
         .Move { x, y } => {
-            if u.board.pressed { u.key_under(x, y); return .None }
+            if u.board.presses[0].on { u.key_under(0, x, y); return .None }
             if find_node(u, u.pressed) is .Some(i) && u.shown.nodes[i].kind == .Slider { return u.slide(i, u.value_at(i, x)) }
             let .Some(i) = find_node(u, u.held) else { return .None }
             if u.on_bar { u.pull_bar(i, y); return .None }
@@ -295,7 +306,8 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             .None
         }
         .Up { x, y } => {
-            if u.board.pressed { return u.key_up(x, y) }
+            if !std.mem.replace(mut u.down, false) { return .None }
+            if u.board.presses[0].on { return u.key_up(0, x, y) }
             let was = std.mem.replace(mut u.pressed, .None)
             let held = std.mem.replace(mut u.held, .None)
             if u.on_bar && find_node(u, held) is .Some(i) { u.touch(i) }
@@ -319,6 +331,11 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             }
             u.send(i)
         }
+        .Also { x, y } => u.key_down(1, x, y)
+        .AlsoMove { x, y } => { u.key_under(1, x, y); .None }
+        .AlsoUp { x, y } => u.key_up(1, x, y)
+        .Held { ms } => u.key_held(ms)
+        .Cancel => { u.cancel(); .None }
         .Wheel { x, y, steps } => {
             let by = std.num.clamp(steps, -1000, 1000) * -3 * row_height(u.font)
             if by != 0 && roller_at(u, x, y, by) is .Some(i) { u.head_for(i, roll_of(u, i).goal + by) }
@@ -376,9 +393,8 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     u.dragged = false
     u.on_bar = false
     u.flung = 0
-    u.board.pressed = u.board.at is .Some(r) && r.has(x, y)
-    u.key_under(x, y)
-    if u.board.pressed { return .None }
+    let typed = u.key_down(0, x, y)
+    if u.board.presses[0].on { return move typed }
     let at = hit(u.shown, x, y)
     // A tap moves focus only into and out of inputs: elsewhere a ring would just be noise.
     if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].kind == .Input && at != .Some(f) && !u.board.open {
@@ -406,6 +422,20 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
             .None
         }
         _ => .None
+    }
+}
+
+priv fn Ui.cancel<Msg>(mut u: Ui<Msg>) {
+    if u.on_bar && find_node(u, u.held) is .Some(i) { u.touch(i) }
+    u.pressed = .None
+    u.held = .None
+    u.dragged = false
+    u.on_bar = false
+    u.finger = false
+    u.down = false
+    for which in 0u64..2 {
+        u.touch_key(which)
+        u.board.presses[which] = Press {}
     }
 }
 
@@ -501,26 +531,73 @@ priv fn Ui.step_focus<Msg>(mut u: Ui<Msg>, forward: bool) {
 /// A press on an input takes effect when it ends, since the keyboard is open or will be.
 priv fn Ui.waits<Msg>(u: Ui<Msg>) -> bool { u.on_screen_keys && (u.touched || u.board.open) }
 
-priv fn Ui.touch_key<Msg>(mut u: Ui<Msg>) {
-    if u.board.at is .Some(r) && u.board.over is .Some(i) { u.stale.add(u.board.caps(r)[i].cell) }
+priv fn Ui.touch_key<Msg>(mut u: Ui<Msg>, which: u64) {
+    if u.board.at is .Some(r) && u.board.presses[which].over is .Some(i) { u.stale.add(u.board.caps(r)[i].cell) }
+}
+
+/// A finger landed. What the other one was on is typed first, so that letters stay in order however
+/// much two thumbs overlap.
+priv fn Ui.key_down<Msg: std.Clone>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) -> Option<Msg> {
+    u.touch_key(which)
+    u.board.presses[which] = Press { on: u.board.at is .Some(r) && r.has(x, y) }
+    u.board.ms = 0
+    u.board.since = 0
+    if !u.board.presses[which].on { return .None }
+    let typed = u.strike(1 - which)
+    u.key_under(which, x, y)
+    typed
 }
 
 /// A finger may slide to another key before it lifts.
-priv fn Ui.key_under<Msg>(mut u: Ui<Msg>, x: i64, y: i64) {
-    let over: Option<u64> = if u.board.pressed && u.board.at is .Some(r) { u.board.cap_at(r, x, y) } else { .None }
-    if over == u.board.over { return }
-    u.touch_key()
-    u.board.over = over
-    u.touch_key()
+priv fn Ui.key_under<Msg>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) {
+    let p = u.board.presses[which]
+    if !p.on || p.spent { return }
+    let over: Option<u64> = if u.board.at is .Some(r) { u.board.cap_at(r, x, y) } else { .None }
+    if over == p.over { return }
+    u.touch_key(which)
+    u.board.presses[which].over = over
+    u.board.since = u.board.ms
+    u.touch_key(which)
 }
 
-priv fn Ui.key_up<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> {
-    u.key_under(x, y)
-    let over = u.board.over
-    u.touch_key()
-    u.board.pressed = false
-    u.board.over = .None
-    let (Option.Some(r), Option.Some(k), Option.Some(i)) = (u.board.at, over, find_node(u, u.focus)) else { return .None }
+priv fn Ui.key_up<Msg: std.Clone>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) -> Option<Msg> {
+    u.key_under(which, x, y)
+    let typed = u.strike(which)
+    u.board.presses[which] = Press {}
+    typed
+}
+
+/// Held this long, in milliseconds, the delete key repeats: with each `Held`.
+priv const PATIENT: u64 = 400
+
+priv fn Ui.key_held<Msg: std.Clone>(mut u: Ui<Msg>, ms: u64) -> Option<Msg> {
+    u.board.ms = ms
+    if ms < u.board.since { u.board.since = ms }
+    if ms - u.board.since < PATIENT { return .None }
+    for which in 0u64..2 {
+        let (Option.Some(r), Option.Some(k)) = (u.board.at, u.board.presses[which].over) else { continue }
+        if u.board.caps(r)[k].tap != .Back { continue }
+        u.board.presses[which].repeated = true
+        return u.rub_out()
+    }
+    .None
+}
+
+priv fn Ui.rub_out<Msg: std.Clone>(mut u: Ui<Msg>) -> Option<Msg> {
+    let .Some(i) = find_node(u, u.focus) else { return .None }
+    if u.shown.nodes[i].kind != .Input { return .None }
+    u.reveal(i)
+    u.input_key(i, .Backspace)
+}
+
+/// Does what the key under a finger does, once: the rest of that press means nothing.
+priv fn Ui.strike<Msg: std.Clone>(mut u: Ui<Msg>, which: u64) -> Option<Msg> {
+    let p = u.board.presses[which]
+    u.touch_key(which)
+    u.board.presses[which].over = .None
+    u.board.presses[which].spent = true
+    if !p.on || p.spent || p.repeated { return .None }
+    let (Option.Some(r), Option.Some(k), Option.Some(i)) = (u.board.at, p.over, find_node(u, u.focus)) else { return .None }
     if u.shown.nodes[i].kind != .Input { return .None }
     match u.board.caps(r)[k].tap {
         .Type { c } => {
@@ -528,7 +605,7 @@ priv fn Ui.key_up<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg>
             u.reveal(i)
             return u.replace(i, u.caret, u.caret, typed(c))
         }
-        .Back => { u.reveal(i); return u.input_key(i, .Backspace) }
+        .Back => return u.rub_out()
         .Shift => u.board.shift = match u.board.shift { .Off => .Once, .Once => .Lock, .Lock => .Off }
         .Page { to } => u.board.page = to
         .Done => u.board.open = false
