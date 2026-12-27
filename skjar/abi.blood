@@ -1,0 +1,100 @@
+/// Kernel ABI for 64-bit Linux. Numbers come from `tools/abi.c`; `skjar_tests.blood` checks sizes.
+namespace skjar
+
+pub const DRM_SET_MASTER: u64 = 0x641e
+pub const DRM_DROP_MASTER: u64 = 0x641f
+pub const DRM_GETRESOURCES: u64 = 0xc040_64a0
+pub const DRM_GETCONNECTOR: u64 = 0xc050_64a7
+pub const DRM_GETENCODER: u64 = 0xc014_64a6
+pub const DRM_GETCRTC: u64 = 0xc068_64a1
+pub const DRM_SETCRTC: u64 = 0xc068_64a2
+pub const DRM_CREATE_DUMB: u64 = 0xc020_64b2
+pub const DRM_MAP_DUMB: u64 = 0xc010_64b3
+pub const DRM_DESTROY_DUMB: u64 = 0xc004_64b4
+pub const DRM_ADDFB: u64 = 0xc01c_64ae
+pub const DRM_RMFB: u64 = 0xc004_64af
+pub const DRM_PAGE_FLIP: u64 = 0xc018_64b0
+pub const KDSETMODE: u64 = 0x4b3a
+pub const KDGETMODE: u64 = 0x4b3b
+pub const KDGKBMODE: u64 = 0x4b44
+pub const KDSKBMODE: u64 = 0x4b45
+pub const TCGETS: u64 = 0x5401
+pub const TCSETS: u64 = 0x5402
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CardRes {
+    pub fb_ptr: u64 = 0, pub crtc_ptr: u64 = 0, pub connector_ptr: u64 = 0, pub encoder_ptr: u64 = 0
+    pub fbs: u32 = 0, pub crtcs: u32 = 0, pub connectors: u32 = 0, pub encoders: u32 = 0
+    pub min_w: u32 = 0, pub max_w: u32 = 0, pub min_h: u32 = 0, pub max_h: u32 = 0
+}
+
+@repr(C) @derive(Eq, Show)
+pub struct ModeInfo {
+    pub clock: u32 = 0
+    pub hdisplay: u16 = 0, pub hsync_start: u16 = 0, pub hsync_end: u16 = 0, pub htotal: u16 = 0, pub hskew: u16 = 0
+    pub vdisplay: u16 = 0, pub vsync_start: u16 = 0, pub vsync_end: u16 = 0, pub vtotal: u16 = 0, pub vscan: u16 = 0
+    pub vrefresh: u32 = 0, pub flags: u32 = 0, pub kind: u32 = 0
+    pub name: [u8; 32] = [0; 32]
+}
+
+@repr(C) @derive(Eq, Show)
+pub struct Connector {
+    pub encoders_ptr: u64 = 0, pub modes_ptr: u64 = 0, pub props_ptr: u64 = 0, pub values_ptr: u64 = 0
+    pub modes: u32 = 0, pub props: u32 = 0, pub encoders: u32 = 0
+    pub encoder: u32 = 0, pub id: u32 = 0, pub kind: u32 = 0, pub kind_id: u32 = 0
+    /// 1 = connected
+    pub connection: u32 = 0
+    pub mm_w: u32 = 0, pub mm_h: u32 = 0, pub subpixel: u32 = 0, pub pad: u32 = 0
+}
+
+@repr(C) @derive(Eq, Show)
+pub struct Crtc {
+    pub connectors_ptr: u64 = 0
+    pub connectors: u32 = 0, pub id: u32 = 0, pub fb: u32 = 0, pub x: u32 = 0, pub y: u32 = 0
+    pub gamma: u32 = 0, pub mode_valid: u32 = 0
+    pub mode: ModeInfo = ModeInfo {}
+}
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CreateDumb {
+    pub height: u32 = 0, pub width: u32 = 0, pub bpp: u32 = 0, pub flags: u32 = 0
+    pub handle: u32 = 0, pub pitch: u32 = 0, pub size: u64 = 0
+}
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct MapDumb { pub handle: u32 = 0, pub pad: u32 = 0, pub offset: u64 = 0 }
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct FbCmd {
+    pub id: u32 = 0, pub width: u32 = 0, pub height: u32 = 0, pub pitch: u32 = 0
+    pub bpp: u32 = 0, pub depth: u32 = 0, pub handle: u32 = 0
+}
+
+/// One evdev record. `sec`/`usec` are 64-bit on every 64-bit kernel.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct InputEvent { pub sec: i64 = 0, pub usec: i64 = 0, pub kind: u16 = 0, pub code: u16 = 0, pub value: i32 = 0 }
+
+/// The kernel's `struct termios` (not glibc's larger one).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Termios {
+    pub iflag: u32 = 0, pub oflag: u32 = 0, pub cflag: u32 = 0, pub lflag: u32 = 0
+    pub line: u8 = 0, pub cc: [u8; 19] = [0; 19]
+}
+
+@repr(C) @derive(Copy, Eq, Show) pub struct Word { pub v: i32 = 0 }
+
+pub shareable extern service Kernel {
+    fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap"
+    fn munmap(addr: u64, bytes: u64) -> i32 fails { std.os.Errno } = "munmap"
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate"
+    fn card_res(fd: i32, req: u64, ...mut a: CardRes) -> i32 fails { std.os.Errno } = "ioctl"
+    fn connector(fd: i32, req: u64, ...mut a: Connector) -> i32 fails { std.os.Errno } = "ioctl"
+    fn crtc(fd: i32, req: u64, ...mut a: Crtc) -> i32 fails { std.os.Errno } = "ioctl"
+    fn create_dumb(fd: i32, req: u64, ...mut a: CreateDumb) -> i32 fails { std.os.Errno } = "ioctl"
+    fn map_dumb(fd: i32, req: u64, ...mut a: MapDumb) -> i32 fails { std.os.Errno } = "ioctl"
+    fn fb_cmd(fd: i32, req: u64, ...mut a: FbCmd) -> i32 fails { std.os.Errno } = "ioctl"
+    fn termios(fd: i32, req: u64, ...mut a: Termios) -> i32 fails { std.os.Errno } = "ioctl"
+    fn word(fd: i32, req: u64, ...mut a: Word) -> i32 fails { std.os.Errno } = "ioctl"
+    fn value(fd: i32, req: u64, ...v: u64) -> i32 fails { std.os.Errno } = "ioctl"
+}

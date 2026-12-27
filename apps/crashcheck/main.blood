@@ -1,0 +1,57 @@
+/// Proves the console survives a crash. The parent opens a pty, then runs itself as a child that
+/// puts the pty in raw mode and dies: by a trap, by SIGKILL, or by returning normally.
+namespace crashcheck
+
+fn child(how: str, path: str) -> u8 needs { skjar.Kernel, std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+    let fd = std.os.Libc.open(path, 0x102, 0)?
+    let t = skjar.Termios {}
+    let _ = skjar.Kernel.termios(fd, skjar.TCGETS, mut t)?
+    t.lflag = 0
+    t.iflag = 0
+    let _ = skjar.Kernel.termios(fd, skjar.TCSETS, mut t)?
+    if how == "trap" {
+        let v: Vec<u64> = []
+        return v[std.sys.Process.pid().to_u64()].to_u8()
+    }
+    if how == "kill" { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9)? }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, skjar.Kernel, std.os.Libc } {
+        let args = std.os.args()
+        try {
+            if args.len() == 2 { return child(args[0], args[1])? }
+            let master = std.os.Libc.open("/dev/ptmx", 0x102, 0)?
+            let no = skjar.Word {}
+            let _ = skjar.Kernel.word(master, 0x4004_5431, mut no)? // TIOCSPTLCK: unlock
+            let _ = skjar.Kernel.word(master, 0x8004_5430, mut no)? // TIOCGPTN
+            let path = "/dev/pts/${no.v}"
+            let tty = std.os.Libc.open(path, 0x102, 0)?
+            let before = skjar.Saved.take(tty)
+            let bad: u8 = 0
+            // Control: unsupervised, the same child must leave the terminal broken.
+            let alone = std.sys.command(std.sys.Process.self_path()?)
+            std.sys.arg(mut alone, "exit")
+            std.sys.arg(mut alone, path)
+            let _ = std.sys.Process.run_status(alone)?
+            let broke = skjar.Saved.take(tty) != before
+            if !broke { bad = 1 }
+            std.sys.Stdio.write_out("control: unsupervised child broke the terminal: $broke\n")?
+            let _ = before.restore(tty)
+            for how in ["trap", "kill", "exit"] {
+                let cmd = std.sys.command(std.sys.Process.self_path()?)
+                std.sys.arg(mut cmd, how)
+                std.sys.arg(mut cmd, path)
+                let end = skjar.supervise(tty, cmd)?
+                let ok = end.restored && before.term.is_some() && skjar.Saved.take(tty) == before
+                if !ok { bad = 1 }
+                std.sys.Stdio.write_out("$how: child ended ${end.exit}, console restored: $ok\n")?
+            }
+            bad
+        } catch {
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("crashcheck: errno $code"); 1 }
+            e => { std.sys.Stdio.eprintln("crashcheck: failed"); 1 }
+        }
+    }
+}

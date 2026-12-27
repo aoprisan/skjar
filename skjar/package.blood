@@ -1,0 +1,6 @@
+/// Fullscreen Linux UIs drawn straight to the display: no X11, no Wayland, no C.
+Package {
+    name: "skjar"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["mmap", "munmap", "memfd_create", "ftruncate", "ioctl"] }
+}

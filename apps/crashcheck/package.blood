@@ -1,0 +1,6 @@
+Package {
+    name: "crashcheck"
+    entry: "crashcheck.main"
+    deps: [Dep { name: "skjar", allow_ffi: true }]
+    ffi: Ffi {}
+}

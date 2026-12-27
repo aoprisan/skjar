@@ -1,0 +1,111 @@
+/// Shadow surface: XRGB8888 pixels in normal RAM. Every draw call is cut to `clip`.
+namespace skjar
+
+@derive(Copy, Eq, Show) pub struct IRect { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+pub fn IRect.clip(a: IRect, b: IRect) -> IRect {
+    let x0 = std.num.max(a.x, b.x)
+    let y0 = std.num.max(a.y, b.y)
+    let x1 = std.num.min(a.x + a.w, b.x + b.w)
+    let y1 = std.num.min(a.y + a.h, b.y + b.h)
+    IRect { x: x0, y: y0, w: std.num.max(x1 - x0, 0), h: std.num.max(y1 - y0, 0) }
+}
+
+pub fn IRect.has(a: IRect, x: i64, y: i64) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+
+pub fn IRect.is_empty(a: IRect) -> bool { a.w <= 0 || a.h <= 0 }
+
+/// The smallest box around both; an empty box adds nothing.
+pub fn IRect.cover(a: IRect, b: IRect) -> IRect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    IRect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+pub struct Surface { pub w: u64, pub h: u64, pub px: Vec<u32>, pub clip: IRect }
+
+pub fn Surface.new(w: u64, h: u64) -> Surface {
+    Surface { w, h, px: Vec.filled<u32>(w * h, 0), clip: IRect { x: 0, y: 0, w: w.to_i64(), h: h.to_i64() } }
+}
+
+pub fn Surface.bounds(s: Surface) -> IRect { IRect { x: 0, y: 0, w: s.w.to_i64(), h: s.h.to_i64() } }
+
+/// `cov` is 0..=255 coverage of `src` over `dst`, two channels at a time.
+@inline @overflow(wrap)
+pub fn blend(dst: u32, src: u32, cov: u32) -> u32 {
+    let a: u32 = cov + (cov >> 7)
+    let rb = (((src & 0xff00ff) * a + (dst & 0xff00ff) * (256 - a)) >> 8) & 0xff00ff
+    let g = (((src & 0x00ff00) * a + (dst & 0x00ff00) * (256 - a)) >> 8) & 0x00ff00
+    rb | g
+}
+
+pub fn Surface.fill_rect(mut s: Surface, r: IRect, color: u32) {
+    let c = r.clip(s.clip).clip(s.bounds())
+    if c.w == 0 || c.h == 0 { return }
+    let y = c.y.to_u64()
+    let end = y + c.h.to_u64()
+    let x = c.x.to_u64()
+    let w = c.w.to_u64()
+    let stride = s.w
+    while y < end {
+        let row = s.px.items.slice_mut(y * stride + x, y * stride + x + w)
+        for i in 0..w { row[i] = color }
+        y += 1
+    }
+}
+
+/// Antialiased rounded rectangle: solid middle, distance-based coverage in the corners.
+pub fn Surface.fill_round(mut s: Surface, r: IRect, radius: i64, color: u32) {
+    s.fill_rect(IRect { x: r.x, y: r.y + radius, w: r.w, h: r.h - 2 * radius }, color)
+    s.fill_rect(IRect { x: r.x + radius, y: r.y, w: r.w - 2 * radius, h: radius }, color)
+    s.fill_rect(IRect { x: r.x + radius, y: r.y + r.h - radius, w: r.w - 2 * radius, h: radius }, color)
+    let rad = radius.to_f64()
+    for j in 0..radius {
+        for i in 0..radius {
+            let dx = rad - i.to_f64() - 0.5
+            let dy = rad - j.to_f64() - 0.5
+            let d = rad - (dx * dx + dy * dy).sqrt() + 0.5
+            if d <= 0.0 { continue }
+            let cov: u32 = if d >= 1.0 { 255 } else { (d * 255.0).to_u32() }
+            let xr = r.x + r.w - 1 - i
+            let yb = r.y + r.h - 1 - j
+            s.mix(r.x + i, r.y + j, color, cov)
+            s.mix(xr, r.y + j, color, cov)
+            s.mix(r.x + i, yb, color, cov)
+            s.mix(xr, yb, color, cov)
+        }
+    }
+}
+
+@inline
+pub fn Surface.mix(mut s: Surface, x: i64, y: i64, color: u32, cov: u32) {
+    if !s.clip.has(x, y) || !s.bounds().has(x, y) { return }
+    let i = y.to_u64() * s.w + x.to_u64()
+    s.px[i] = blend(s.px[i], color, cov)
+}
+
+priv const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// XRGB8888 to RGB565 with a 4x4 ordered dither.
+@inline @overflow(wrap)
+pub fn to_565(p: u32, x: u64, y: u64) -> u16 {
+    let t = BAYER[(y & 3) * 4 + (x & 3)]
+    let r = std.num.min(((p >> 16) & 255) + (t >> 1), 255)
+    let g = std.num.min(((p >> 8) & 255) + (t >> 2), 255)
+    let b = std.num.min((p & 255) + (t >> 1), 255)
+    (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)).to_u16()
+}
+
+/// Straight RGBA bytes, for PNG snapshots.
+pub fn Surface.to_rgba(s: Surface) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.w * s.h * 4)
+    for p in s.px {
+        out.push((p >> 16).to_u8())
+        out.push((p >> 8).to_u8())
+        out.push(p.to_u8())
+        out.push(255)
+    }
+    out
+}

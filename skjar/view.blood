@@ -1,0 +1,136 @@
+/// The Elm-style tree. `draw(state, mut view)` declares every node; nodes hold a message value, not
+/// a callback, because Blood can't store a closure that captures.
+namespace skjar
+
+@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Button, Toggle }
+
+@derive(Copy, Eq, Show) pub enum Size { Fit, Fill, Px { n: i64 } }
+
+@derive(Copy, Eq, Show) pub struct Box {
+    pub w: Size = .Fit, pub h: Size = .Fit
+    pub pad: i64 = 0, pub gap: i64 = 0, pub radius: i64 = 0
+    pub bg: Option<u32> = .None
+}
+
+pub struct Node<Msg> {
+    pub kind: Kind, pub key: str, pub parent: u64
+    /// One past this node's last descendant.
+    pub end: u64
+    pub look: Box, pub text: str, pub on: bool, pub msg: Option<Msg>
+    pub rect: IRect
+}
+
+pub struct View<Msg> { pub nodes: Vec<Node<Msg>>, priv open: Vec<u64> }
+
+pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
+
+priv fn add<Msg>(mut v: View<Msg>, kind: Kind, key: str, look: Box, text: str, on: bool, move msg: Option<Msg>) -> u64 {
+    let at = v.nodes.len()
+    let parent = if v.open.is_empty() { 0 } else { v.open[v.open.len() - 1] }
+    v.nodes.push(Node {
+        kind, key: key.clone(), parent, end: at + 1, look, text: text.clone(), on, msg: move msg
+        rect: IRect { x: 0, y: 0, w: 0, h: 0 }
+    })
+    at
+}
+
+priv fn group<Msg>(mut v: View<Msg>, kind: Kind, key: str, look: Box, body: (mut View<Msg>) -> ()) {
+    let at = add(mut v, kind, key, look, "", false, .None)
+    v.open.push(at)
+    body(mut v)
+    v.open.truncate(v.open.len() - 1)
+    v.nodes[at].end = v.nodes.len()
+}
+
+pub fn View.col<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>) -> ()) {
+    group(mut v, .Col, key, look, body)
+}
+
+pub fn View.row<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>) -> ()) {
+    group(mut v, .Row, key, look, body)
+}
+
+pub fn View.label<Msg>(mut v: View<Msg>, key: str, text: str) {
+    let _ = add(mut v, .Label, key, Box {}, text, false, .None)
+}
+
+pub fn View.button<Msg>(mut v: View<Msg>, key: str, text: str, move msg: Msg) {
+    let _ = add(mut v, .Button, key, Box { pad: 12, radius: 8 }, text, false, .Some(move msg))
+}
+
+pub fn View.toggle<Msg>(mut v: View<Msg>, key: str, on: bool, move msg: Msg) {
+    let _ = add(mut v, .Toggle, key, Box {}, "", on, .Some(move msg))
+}
+
+priv fn fixed(s: Size, fit: i64) -> i64 { match s { .Px { n } => n, _ => fit } }
+
+/// Two passes: sizes from the leaves up, then positions from the root down. `.Fill` children
+/// share what the others leave.
+pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
+    let i = v.nodes.len()
+    while i > 0 {
+        i -= 1
+        let look = v.nodes[i].look
+        let kind = v.nodes[i].kind
+        let w: i64 = 0
+        let h: i64 = 0
+        if kind == .Label || kind == .Button {
+            w = font.width(v.nodes[i].text)
+            h = font.height()
+        } else if kind == .Toggle {
+            w = 56
+            h = 30
+        } else {
+            let c = i + 1
+            let count: i64 = 0
+            while c < v.nodes[i].end {
+                let r = v.nodes[c].rect
+                if kind == .Col { h += r.h; w = std.num.max(w, r.w) } else { w += r.w; h = std.num.max(h, r.h) }
+                count += 1
+                c = v.nodes[c].end
+            }
+            let gaps = look.gap * std.num.max(count - 1, 0)
+            if kind == .Col { h += gaps } else { w += gaps }
+        }
+        v.nodes[i].rect = IRect { x: 0, y: 0, w: fixed(look.w, w + 2 * look.pad), h: fixed(look.h, h + 2 * look.pad) }
+    }
+    if v.nodes.is_empty() { return }
+    v.nodes[0].rect = area
+    for p in 0..v.nodes.len() {
+        let kind = v.nodes[p].kind
+        if kind != .Col && kind != .Row { continue }
+        let col = kind == .Col
+        let look = v.nodes[p].look
+        let r = v.nodes[p].rect
+        let along = (if col { r.h } else { r.w }) - 2 * look.pad
+        let across = (if col { r.w } else { r.h }) - 2 * look.pad
+        let used: i64 = 0
+        let fills: i64 = 0
+        let count: i64 = 0
+        let c = p + 1
+        while c < v.nodes[p].end {
+            let s = if col { v.nodes[c].look.h } else { v.nodes[c].look.w }
+            let cr = v.nodes[c].rect
+            if s == .Fill { fills += 1 } else { used += if col { cr.h } else { cr.w } }
+            count += 1
+            c = v.nodes[c].end
+        }
+        let spare = std.num.max(along - used - look.gap * std.num.max(count - 1, 0), 0)
+        let at = look.pad
+        c = p + 1
+        while c < v.nodes[p].end {
+            let cl = v.nodes[c].look
+            let cr = v.nodes[c].rect
+            let main = if (if col { cl.h } else { cl.w }) == .Fill { spare / fills } else if col { cr.h } else { cr.w }
+            let side = if (if col { cl.w } else { cl.h }) == .Fill { across } else if col { cr.w } else { cr.h }
+            // Rows centre their children, which is what a label beside a toggle wants.
+            v.nodes[c].rect = if col {
+                IRect { x: r.x + look.pad, y: r.y + at, w: side, h: main }
+            } else {
+                IRect { x: r.x + at, y: r.y + look.pad + (across - side) / 2, w: main, h: side }
+            }
+            at += main + look.gap
+            c = v.nodes[c].end
+        }
+    }
+}

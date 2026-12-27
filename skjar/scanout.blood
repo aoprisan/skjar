@@ -1,0 +1,38 @@
+/// A mapped scan-out buffer. A DRM dumb buffer, fbdev memory and a memfd all map the same way;
+/// tests use a memfd because CI has no display.
+namespace skjar
+
+/// Linear: forgetting to unmap is a compile error.
+pub linear struct Scanout { priv addr: u64, priv bytes: u64, pub stride: u64 }
+
+pub fn Scanout.map(fd: i32, stride: u64, rows: u64) -> Scanout needs { Kernel } fails { std.os.Errno } {
+    let bytes = stride * rows
+    let addr = Kernel.mmap(0, bytes, 3, 1, fd, 0)
+    if addr == std.u64.MAX { fail std.os.Errno { code: 12 } }
+    Scanout { addr, bytes, stride }
+}
+
+pub fn Scanout.close(move s: Scanout) needs { Kernel } fails { std.os.Errno } {
+    let Scanout { addr, bytes, .. } = move s
+    let _ = Kernel.munmap(addr, bytes)?
+}
+
+/// Copies one damaged box out, row by row, in the panel's format.
+pub fn Scanout.present(s: Scanout, src: Surface, damage: IRect, rgb565: bool) needs { std.Unsafe } {
+    let c = damage.clip(src.bounds())
+    let x0 = c.x.to_u64()
+    let w = c.w.to_u64()
+    for j in 0..c.h.to_u64() {
+        let y = c.y.to_u64() + j
+        let row = src.px[y * src.w + x0..y * src.w + x0 + w]
+        if rgb565 {
+            assert (y + 1) * s.stride <= s.bytes && (x0 + w) * 2 <= s.stride
+            let dst: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw<u16>(s.addr + y * s.stride + x0 * 2)
+            for i in 0..w { dst.write_at(i, to_565(row[i], x0 + i, y)) }
+        } else {
+            assert (y + 1) * s.stride <= s.bytes && (x0 + w) * 4 <= s.stride
+            let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(s.addr + y * s.stride + x0 * 4)
+            for i in 0..w { dst.write_at(i, row[i]) }
+        }
+    }
+}

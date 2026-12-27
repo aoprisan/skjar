@@ -1,0 +1,47 @@
+/// Console safety. Blood runs no `defer` when code traps, so the process that draws can't promise
+/// to hand the console back. A small parent saves the console, runs the UI as a child, and
+/// restores it however the child ends: return, trap, or a signal it can't catch.
+namespace skjar
+
+@derive(Copy, Eq, Show)
+pub struct Saved { pub term: Option<Termios>, pub kd: Option<i32>, pub kb: Option<i32> }
+
+/// What the console looks like now. A pty or serial line has no `kd` or `kb` mode: `.None`.
+pub fn Saved.take(fd: i32) -> Saved needs { Kernel } {
+    let t = Termios {}
+    let kd = Word {}
+    let kb = Word {}
+    let term_ok = (try Kernel.termios(fd, TCGETS, mut t)).is_ok()
+    let kd_ok = (try Kernel.word(fd, KDGETMODE, mut kd)).is_ok()
+    let kb_ok = (try Kernel.word(fd, KDGKBMODE, mut kb)).is_ok()
+    Saved {
+        term: if term_ok { .Some(t) } else { .None }
+        kd: if kd_ok { .Some(kd.v) } else { .None }
+        kb: if kb_ok { .Some(kb.v) } else { .None }
+    }
+}
+
+/// Puts everything back. Tries every part even if one fails; `false` if any did.
+pub fn Saved.restore(s: Saved, fd: i32) -> bool needs { Kernel } {
+    let ok = true
+    if s.kd is .Some(v) { ok = (try Kernel.value(fd, KDSETMODE, v.to_u64())).is_ok() && ok }
+    if s.kb is .Some(v) { ok = (try Kernel.value(fd, KDSKBMODE, v.to_u64())).is_ok() && ok }
+    if s.term is .Some(v) {
+        let t = v
+        ok = (try Kernel.termios(fd, TCSETS, mut t)).is_ok() && ok
+    }
+    ok
+}
+
+@derive(Copy, Eq, Show) pub struct Ended { pub exit: std.sys.Exit, pub restored: bool }
+
+/// Runs `cmd` with the console on `fd` guarded.
+pub fn supervise(fd: i32, cmd: std.sys.Command) -> Ended needs { Kernel, std.sys.Process } fails { std.sys.IoError } {
+    let saved = Saved.take(fd)
+    let ran = try std.sys.Process.run_status(cmd)
+    let restored = saved.restore(fd)
+    match move ran {
+        .Ok(out) => Ended { exit: out.status, restored }
+        .Err(e) => fail e
+    }
+}

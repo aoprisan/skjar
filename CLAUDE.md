@@ -1,0 +1,33 @@
+# CLAUDE.md
+
+skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` holds the phases; do them in order and record results there.
+
+## Blood
+
+- Pinned to **0.0.25**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.25/share/skill/std.sig`.
+- Finish every change with `blood check --all-errors && blood test && blood lint`. Build both apps too: `blood test` doesn't check `main`.
+- Don't raise the toolchain pin unless asked.
+
+## Map
+
+| File | Holds |
+|---|---|
+| `skjar/abi.blood` | Kernel constants, `@repr(C)` structs, the `Kernel` extern service |
+| `skjar/scanout.blood` | Mapped scan-out buffer, copy-out in XRGB8888 or RGB565 |
+| `skjar/surface.blood` | Shadow surface, clip, fills, blending |
+| `skjar/font.blood` | fbui's `.fbf` bitmap fonts |
+| `skjar/view.blood` | Declared tree and layout |
+| `skjar/ui.blood` | Diff, damage, paint, focus, events |
+| `skjar/console.blood` | Save, supervise, restore |
+| `tools/abi.c` | Prints the real numbers from kernel headers |
+
+## Rules that aren't obvious
+
+1. **A trap runs no `defer`.** Never rely on cleanup in the drawing process. Anything the console needs back goes in `Saved`, which the parent restores.
+2. **`view` and `ui` stay pure**: no clock, no file, no device. New input arrives as an `Event`, time as an argument.
+3. **Nodes hold a message value, not a callback.** Blood can't store a closure that captures.
+4. **Keys are unique in a tree.** The diff matches nodes by key.
+5. **Raw pointers live only in `scanout.blood`**, with bounds asserted before the row is written. Kernel-filled arrays (connector ids, modes) are the next place that will need them: put them behind one small function.
+6. **New kernel struct**: add it to `tools/abi.c`, run that, then add the size to the "abi sizes" test.
+7. No C sources and no `ui` dependency. If one looks necessary, stop and ask.
+8. A capability is "verified" only when it ran. Say headless, QEMU or hardware, and which.

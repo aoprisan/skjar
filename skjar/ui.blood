@@ -1,0 +1,146 @@
+/// Holds the last tree, the shadow surface and focus. No clock, no device: feed it views and
+/// events, and it returns damage and messages. That is what makes it testable without a screen.
+namespace skjar
+
+@derive(Copy, Eq, Show) pub enum Event {
+    Down { x: i64, y: i64 }
+    Up { x: i64, y: i64 }
+    Tab
+    Activate
+}
+
+@derive(Copy, Eq, Show) pub struct Theme {
+    pub bg: u32 = 0x14171f, pub text: u32 = 0xe6e9f0, pub accent: u32 = 0x4c8dff
+    pub off: u32 = 0x3a404e, pub ring: u32 = 0xffffff
+}
+
+pub struct Ui<Msg> {
+    pub surface: Surface, pub font: Font, pub theme: Theme
+    priv shown: View<Msg>, priv focus: Option<str>, priv pressed: Option<str>
+    /// Damage from focus or press changes, painted by the next `show`.
+    priv stale: IRect
+}
+
+pub fn Ui.new<Msg>(w: u64, h: u64, move font: Font) -> Ui<Msg> {
+    let surface = Surface.new(w, h)
+    let stale = surface.bounds()
+    Ui { surface: move surface, font: move font, theme: Theme {}, shown: View.new<Msg>(), focus: .None, pressed: .None, stale }
+}
+
+pub fn Ui.rect_of<Msg>(u: Ui<Msg>, key: str) -> Option<IRect> {
+    for i in 0..u.shown.nodes.len() { if u.shown.nodes[i].key == key { return .Some(u.shown.nodes[i].rect) } }
+    .None
+}
+
+priv fn same<Msg>(a: Node<Msg>, b: Node<Msg>) -> bool {
+    a.kind == b.kind && a.rect == b.rect && a.look == b.look && a.on == b.on && a.text == b.text
+}
+
+/// Lays out the new tree, repaints only what changed, and returns the box to copy out.
+pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>) -> IRect {
+    let v = move next
+    let area = u.surface.bounds()
+    v.layout(u.font, area)
+    let damage = u.stale
+    let old: Map<str, u64> = Map.new()
+    for i in 0..u.shown.nodes.len() { old.insert(u.shown.nodes[i].key.clone(), i) }
+    for i in 0..v.nodes.len() {
+        match old.remove(v.nodes[i].key) {
+            .Some(j) => if !same(u.shown.nodes[j], v.nodes[i]) {
+                damage = damage.cover(u.shown.nodes[j].rect).cover(v.nodes[i].rect)
+            }
+            .None => damage = damage.cover(v.nodes[i].rect)
+        }
+    }
+    for i in 0..u.shown.nodes.len() {
+        if old.contains(u.shown.nodes[i].key) { damage = damage.cover(u.shown.nodes[i].rect) }
+    }
+    damage = damage.clip(area)
+    u.shown = move v
+    u.stale = IRect { x: 0, y: 0, w: 0, h: 0 }
+    if !damage.is_empty() { u.paint(damage) }
+    damage
+}
+
+priv fn Ui.paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
+    u.surface.clip = damage
+    u.surface.fill_rect(damage, u.theme.bg)
+    for i in 0..u.shown.nodes.len() {
+        let r = u.shown.nodes[i].rect
+        if r.clip(damage).is_empty() { continue }
+        let look = u.shown.nodes[i].look
+        let focused = u.focus is .Some(k) && k == u.shown.nodes[i].key
+        match u.shown.nodes[i].kind {
+            .Col => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+            .Row => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+            .Label => { let _ = u.surface.text(u.font, r.x, r.y, u.shown.nodes[i].text, u.theme.text) }
+            .Button => {
+                if focused { u.surface.fill_round(r, look.radius, u.theme.ring) }
+                let inner = if focused { IRect { x: r.x + 2, y: r.y + 2, w: r.w - 4, h: r.h - 4 } } else { r }
+                u.surface.fill_round(inner, if focused { look.radius - 2 } else { look.radius }, u.theme.accent)
+                let tw = u.font.width(u.shown.nodes[i].text)
+                let _ = u.surface.text(u.font, r.x + (r.w - tw) / 2, r.y + look.pad, u.shown.nodes[i].text, 0xffffff)
+            }
+            .Toggle => {
+                let on = u.shown.nodes[i].on
+                u.surface.fill_round(r, 15, if focused { u.theme.ring } else if on { u.theme.accent } else { u.theme.off })
+                if focused {
+                    let inner = IRect { x: r.x + 2, y: r.y + 2, w: r.w - 4, h: r.h - 4 }
+                    u.surface.fill_round(inner, 13, if on { u.theme.accent } else { u.theme.off })
+                }
+                u.surface.fill_round(IRect { x: if on { r.x + 29 } else { r.x + 3 }, y: r.y + 3, w: 24, h: 24 }, 12, 0xffffff)
+            }
+        }
+    }
+    u.surface.clip = u.surface.bounds()
+}
+
+priv fn hit<Msg>(v: View<Msg>, x: i64, y: i64) -> Option<u64> {
+    let i = v.nodes.len()
+    while i > 0 {
+        i -= 1
+        if v.nodes[i].msg.is_some() && v.nodes[i].rect.has(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+/// A press fires on release, and only if the pointer is still over the same node.
+pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
+    match e {
+        .Down { x, y } => {
+            u.pressed = if hit(u.shown, x, y) is .Some(i) { .Some(u.shown.nodes[i].key.clone()) } else { .None }
+            .None
+        }
+        .Up { x, y } => {
+            let was = std.mem.replace(mut u.pressed, .None)
+            let .Some(i) = hit(u.shown, x, y) else { return .None }
+            if was is .Some(k) && k == u.shown.nodes[i].key { u.shown.nodes[i].msg.clone() } else { .None }
+        }
+        .Tab => {
+            let first: Option<u64> = .None
+            let pick: Option<u64> = .None
+            let passed = false
+            for i in 0..u.shown.nodes.len() {
+                if u.shown.nodes[i].msg.is_none() { continue }
+                if first is .None { first = .Some(i) }
+                if passed { pick = .Some(i); break }
+                if u.focus is .Some(k) && k == u.shown.nodes[i].key {
+                    passed = true
+                    u.stale = u.stale.cover(u.shown.nodes[i].rect)
+                }
+            }
+            if pick is .None { pick = first }
+            if pick is .Some(i) {
+                u.stale = u.stale.cover(u.shown.nodes[i].rect)
+                u.focus = .Some(u.shown.nodes[i].key.clone())
+            }
+            .None
+        }
+        .Activate => {
+            for i in 0..u.shown.nodes.len() {
+                if u.focus is .Some(k) && k == u.shown.nodes[i].key { return u.shown.nodes[i].msg.clone() }
+            }
+            .None
+        }
+    }
+}

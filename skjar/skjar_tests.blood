@@ -1,0 +1,141 @@
+namespace skjar
+
+@derive(Copy) priv enum Msg { Inc, Dec, Flip }
+@derive(Copy) priv struct State { n: i64 = 0, on: bool = false }
+
+priv fn inter() -> Font needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    Font.parse(std.sys.Fs.read("skjar/fonts/Inter-16.fbf")?)?
+}
+
+priv fn draw(s: State, mut v: View<Msg>) {
+    v.col("root", Box { pad: 20, gap: 12 }) { mut v =>
+        v.label("n", "Count ${s.n}")
+        v.row("bar", Box { gap: 8, w: .Fill }) { mut v =>
+            v.button("dec", "Less", .Dec)
+            v.button("inc", "More", .Inc)
+            v.row("space", Box { w: .Fill }) { _ => }
+            v.toggle("flip", s.on, .Flip)
+        }
+    }
+}
+
+priv fn frame(mut u: Ui<Msg>, s: State) -> IRect {
+    let v = View.new<Msg>()
+    draw(s, mut v)
+    u.show(move v)
+}
+
+test "abi sizes match tools/abi.c" {
+    assert std.mem.size_of<CardRes>() == 64
+    assert std.mem.size_of<ModeInfo>() == 68
+    assert std.mem.size_of<Connector>() == 80
+    assert std.mem.size_of<Crtc>() == 104
+    assert std.mem.size_of<CreateDumb>() == 32
+    assert std.mem.size_of<MapDumb>() == 16
+    assert std.mem.size_of<FbCmd>() == 28
+    assert std.mem.size_of<InputEvent>() == 24
+    assert std.mem.size_of<Termios>() == 36
+}
+
+test "layout: fill pushes the toggle to the right edge" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Msg>(320, 200, inter()?)
+        let _ = frame(mut u, State {})
+        let .Some(t) = u.rect_of("flip") else { assert false; return }
+        assert t.x + t.w == 300
+    }
+}
+
+test "an unchanged tree has no damage, a changed one only its own" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Msg>(320, 200, inter()?)
+        assert frame(mut u, State {}) == u.surface.bounds()
+        assert frame(mut u, State {}).is_empty()
+        let d = frame(mut u, State { on: true })
+        assert u.rect_of("flip") == .Some(d)
+    }
+}
+
+test "partial repaint equals a full repaint" {
+    provide { std.sys.SystemFs } {
+        let a = Ui.new<Msg>(320, 200, inter()?)
+        let _ = frame(mut a, State {})
+        let _ = a.event(.Tab)
+        let _ = frame(mut a, State { n: 12345, on: true })
+        let _ = frame(mut a, State { n: 7, on: true })
+        let b = Ui.new<Msg>(320, 200, inter()?)
+        let _ = frame(mut b, State { n: 7, on: true })
+        let _ = b.event(.Tab)
+        let _ = frame(mut b, State { n: 7, on: true })
+        assert a.surface.px == b.surface.px
+    }
+}
+
+test "tap sends a message; sliding off cancels it" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Msg>(320, 200, inter()?)
+        let _ = frame(mut u, State {})
+        let .Some(r) = u.rect_of("inc") else { assert false; return }
+        let _ = u.event(.Down { x: r.x + 4, y: r.y + 4 })
+        assert u.event(.Up { x: r.x + 5, y: r.y + 5 }) is .Some(.Inc)
+        let _ = u.event(.Down { x: r.x + 4, y: r.y + 4 })
+        assert u.event(.Up { x: 0, y: 0 }) is .None
+    }
+}
+
+test "tab walks and wraps; activate fires the focused node" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Msg>(320, 200, inter()?)
+        let _ = frame(mut u, State {})
+        assert u.event(.Activate) is .None
+        let _ = u.event(.Tab)
+        assert u.event(.Activate) is .Some(.Dec)
+        let _ = u.event(.Tab)
+        let _ = u.event(.Tab)
+        assert u.event(.Activate) is .Some(.Flip)
+        let _ = u.event(.Tab)
+        assert u.event(.Activate) is .Some(.Dec)
+    }
+}
+
+test "fonts reject junk and truncation without trapping" {
+    provide { std.sys.SystemFs } {
+        assert (try Font.parse([1u8, 2u8])) is .Err(.Magic)
+        let raw = std.sys.Fs.read("skjar/fonts/Inter-16.fbf")?
+        for n in 0..200 { assert (try Font.parse(raw.slice(0, n * 70))).is_err() }
+    }
+}
+
+test "blend ends are exact; dither keeps black and white" {
+    assert blend(0x112233, 0xabcdef, 0) == 0x112233
+    assert blend(0x112233, 0xabcdef, 255) == 0xabcdef
+    for y in 0..4 { for x in 0..4 {
+        assert to_565(0xffffff, x, y) == 0xffff
+        assert to_565(0, x, y) == 0
+    } }
+}
+
+test "drawing off every edge is clipped" {
+    let s = Surface.new(8, 8)
+    s.fill_round(IRect { x: -4, y: -4, w: 24, h: 24 }, 6, 0xffffff)
+    s.clip = IRect { x: 2, y: 2, w: 1, h: 1 }
+    s.fill_rect(s.bounds(), 0xff0000)
+    assert s.px[0] == 0xffffff
+    assert s.px[2 * 8 + 2] == 0xff0000
+    assert s.px[2 * 8 + 3] == 0xffffff
+}
+
+test "scan-out reaches a second mapping, honouring stride" {
+    provide { Kernel, std.Unsafe } {
+        let fd = Kernel.memfd_create(c"t", 0)?
+        let _ = Kernel.ftruncate(fd, 4096)?
+        let s = Surface.new(8, 8)
+        s.fill_rect(IRect { x: 2, y: 2, w: 2, h: 2 }, 0xff8800)
+        let a = Scanout.map(fd, 64, 8)?
+        a.present(s, s.bounds(), false)
+        let p = std.ffi.MutPtr.from_raw<u32>(Kernel.mmap(0, 4096, 1, 1, fd, 0))
+        let seen = p.read_at(2 * 16 + 2)
+        a.close()?
+        assert seen == 0xff8800
+    }
+}

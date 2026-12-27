@@ -1,0 +1,51 @@
+/// Headless for now: plays a few events and writes `counter.png`.
+namespace counter
+
+@derive(Copy, Eq) enum Msg { Inc, Dec, Dark }
+@derive(Copy) struct State { n: i64 = 0, dim: bool = false }
+
+fn draw(s: State, mut v: skjar.View<Msg>) {
+    v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
+        v.label("title", "Counter, in Blood")
+        v.row("card", skjar.Box { w: .Fill, pad: 16, gap: 10, radius: 12, bg: .Some(0x222733) }) { mut v =>
+            v.label("n", "Clicked ${s.n} times")
+            v.row("space", skjar.Box { w: .Fill }) { _ => }
+            v.button("dec", "Less", .Dec)
+            v.button("inc", "More", .Inc)
+        }
+        v.row("opt", skjar.Box { w: .Fill, pad: 16, radius: 12, bg: .Some(0x222733) }) { mut v =>
+            v.label("dim-label", "Dim the backlight")
+            v.row("space2", skjar.Box { w: .Fill }) { _ => }
+            v.toggle("dim", s.dim, .Dark)
+        }
+    }
+}
+
+fn update(mut s: State, m: Msg) {
+    match m { .Inc => s.n += 1, .Dec => s.n -= 1, .Dark => s.dim = !s.dim }
+}
+
+fn show(mut u: skjar.Ui<Msg>, s: State) -> skjar.IRect {
+    let v = skjar.View.new<Msg>()
+    draw(s, mut v)
+    u.show(move v)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let font = skjar.Font.parse(std.sys.Fs.read("skjar/fonts/Inter-16.fbf")?)?
+            let u = skjar.Ui.new<Msg>(560, 220, move font)
+            let s = State {}
+            let _ = show(mut u, s)
+            for e in [skjar.Event.Tab, .Tab, .Activate, .Activate, .Activate, .Tab, .Activate] {
+                if u.event(e) is .Some(m) { update(mut s, m) }
+                let d = show(mut u, s)
+                std.sys.Stdio.write_out("${e}: damage ${d.w}x${d.h}\n")?
+            }
+            let png = image.png_encode(image.Image { w: 560, h: 220, pixels: u.surface.to_rgba() })?
+            std.sys.Fs.write("counter.png", png)?
+            0
+        } catch { e => { std.sys.Stdio.eprintln("counter: failed"); 1 } }
+    }
+}

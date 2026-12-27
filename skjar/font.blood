@@ -1,0 +1,89 @@
+/// Reads fbui's `.fbf` bitmap fonts unchanged.
+namespace skjar
+
+@derive(Copy, Eq, Show) pub enum FontError { Magic, Short }
+
+@derive(Copy) pub struct Glyph {
+    pub code: u32, pub advance: f32, pub left: i64, pub top: i64
+    pub w: u64, pub h: u64, pub at: u64
+}
+
+pub struct Font { pub data: Vec<u8>, pub ascent: f32, pub descent: f32, pub glyphs: Vec<Glyph> }
+
+priv fn f32_le(mut r: std.bytes.Reader) -> f32 fails { FontError } {
+    let v = r.u32_le() ?? { fail .Short }
+    std.f32.from_bits(v)
+}
+
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
+    if data.len() < 24 || data[0..4] != b"FBF1" { fail .Magic }
+    let glyphs: Vec<Glyph> = []
+    let ascent: f32 = 0.0
+    let descent: f32 = 0.0
+    {
+        let r = std.bytes.Reader.new(data[4..data.len()])
+        let _ = f32_le(mut r)?
+        ascent = f32_le(mut r)?
+        descent = f32_le(mut r)?
+    }
+    let count = data[18].to_u64() | (data[19].to_u64() << 8)
+    let table = (21 + data[20].to_u64() + 3) & ~3u64
+    let bitmaps = table + count * 20
+    if data.len() < bitmaps { fail .Short }
+    for i in 0..count {
+        let at = table + i * 20
+        let r = std.bytes.Reader.new(data[at..at + 20])
+        let code = r.u32_le() ?? { fail .Short }
+        let advance = f32_le(mut r)?
+        let left = (r.i16_le() ?? { fail .Short }).to_i64()
+        let top = (r.i16_le() ?? { fail .Short }).to_i64()
+        let w = (r.u16_le() ?? { fail .Short }).to_u64()
+        let h = (r.u16_le() ?? { fail .Short }).to_u64()
+        let off = (r.u32_le() ?? { fail .Short }).to_u64()
+        // Untrusted offsets: check once here so drawing can't trap.
+        if bitmaps + off + (w + 1) / 2 * h > data.len() { fail .Short }
+        glyphs.push(Glyph { code, advance, left, top, w, h, at: bitmaps + off })
+    }
+    Font { data: move data, ascent, descent, glyphs: move glyphs }
+}
+
+pub fn Font.find(f: Font, code: u32) -> Option<Glyph> {
+    let lo: u64 = 0
+    let hi = f.glyphs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let g = f.glyphs[mid]
+        if g.code == code { return .Some(g) }
+        if g.code < code { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Draws one line with its top at `y`; returns the pen's end.
+pub fn Surface.text(mut s: Surface, f: Font, x: i64, y: i64, text: str, color: u32) -> i64 {
+    let pen = x.to_f32()
+    let base = y + f.ascent.round().to_i64()
+    for c in text.chars() {
+        let .Some(g) = f.find(c) else { continue }
+        let gx = pen.round().to_i64() + g.left
+        let stride = (g.w + 1) / 2
+        for j in 0..g.h {
+            for i in 0..g.w {
+                let b = f.data[g.at + j * stride + i / 2]
+                let nib = if i % 2 == 0 { b >> 4 } else { b & 15 }
+                if nib != 0 { s.mix(gx + i.to_i64(), base - g.top + j.to_i64(), color, nib.to_u32() * 17) }
+            }
+        }
+        pen += g.advance
+    }
+    pen.round().to_i64()
+}
+
+pub fn Font.width(f: Font, text: str) -> i64 {
+    let w: f32 = 0.0
+    for c in text.chars() { if f.find(c) is .Some(g) { w += g.advance } }
+    w.round().to_i64()
+}
+
+/// Baseline to baseline, from the header's ascent and descent.
+pub fn Font.height(f: Font) -> i64 { (f.ascent + f.descent.abs()).ceil().to_i64() }
