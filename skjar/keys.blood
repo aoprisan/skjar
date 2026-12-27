@@ -38,9 +38,9 @@ priv const UNITS: i64 = 20
 priv const WIDEST: i64 = 110
 
 /// The bottom of the screen, never much more than half of it.
-priv fn board_area(screen: IRect) -> IRect {
-    let row = std.num.min(std.num.clamp(screen.h / 10, 40, 64), screen.h / 7)
-    let h = 4 * row + 2 * RIM
+priv fn board_area(screen: IRect, scale: i64) -> IRect {
+    let row = std.num.min(std.num.clamp(screen.h / 10, scaled(40, scale), scaled(64, scale)), screen.h / 7)
+    let h = 4 * row + 2 * scaled(RIM, scale)
     IRect { x: screen.x, y: screen.y + screen.h - h, w: screen.w, h }
 }
 
@@ -52,7 +52,7 @@ priv fn letters_of(page: u64, row: u64) -> str {
     }
 }
 
-fn Board.caps(b: Board, at: IRect) -> Vec<Cap> {
+fn Board.caps(b: Board, at: IRect, scale: i64) -> Vec<Cap> {
     let out: Vec<Cap> = []
     for row in 0u64..3 {
         let chars = letters_of(b.page, row)
@@ -60,41 +60,42 @@ fn Board.caps(b: Board, at: IRect) -> Vec<Cap> {
         for _ in chars.chars() { n += 1 }
         let left = (UNITS - 2 * n) / 2
         if row == 2 {
-            if b.page == 0 { out.push(cap(at, row, 0, left, if b.shift == .Lock { "Caps" } else { "Shift" }, .Shift)) }
-            else { out.push(cap(at, row, 0, left, "${b.page}/2", .Page { to: 3 - b.page })) }
+            if b.page == 0 { out.push(cap(at, scale, row, 0, left, if b.shift == .Lock { "Caps" } else { "Shift" }, .Shift)) }
+            else { out.push(cap(at, scale, row, 0, left, "${b.page}/2", .Page { to: 3 - b.page })) }
         }
         let u = left
         for c in chars.chars() {
             let c: u32 = c - if b.page == 0 && b.shift != .Off { 32 } else { 0 }
-            out.push(cap(at, row, u, 2, typed(c), .Type { c }))
+            out.push(cap(at, scale, row, u, 2, typed(c), .Type { c }))
             u += 2
         }
-        if row == 2 { out.push(cap(at, row, u, UNITS - u, "\u{2190}", .Back)) }
+        if row == 2 { out.push(cap(at, scale, row, u, UNITS - u, "\u{2190}", .Back)) }
     }
-    out.push(if b.page == 0 { cap(at, 3, 0, 3, "?123", .Page { to: 1 }) } else { cap(at, 3, 0, 3, "abc", .Page { to: 0 }) })
-    out.push(cap(at, 3, 3, 2, ",", .Type { c: 44 }))
-    out.push(cap(at, 3, 5, 10, "", .Type { c: 32 }))
-    out.push(cap(at, 3, 15, 2, ".", .Type { c: 46 }))
-    out.push(cap(at, 3, 17, 3, "Done", .Done))
+    out.push(if b.page == 0 { cap(at, scale, 3, 0, 3, "?123", .Page { to: 1 }) } else { cap(at, scale, 3, 0, 3, "abc", .Page { to: 0 }) })
+    out.push(cap(at, scale, 3, 3, 2, ",", .Type { c: 44 }))
+    out.push(cap(at, scale, 3, 5, 10, "", .Type { c: 32 }))
+    out.push(cap(at, scale, 3, 15, 2, ".", .Type { c: 46 }))
+    out.push(cap(at, scale, 3, 17, 3, "Done", .Done))
     out
 }
 
 /// From `u` units on, `wide` units wide. Cells touch, so that no press falls between two.
-priv fn cap(at: IRect, row: u64, u: i64, wide: i64, text: str, tap: Tap) -> Cap {
-    let w = std.num.min(at.w, WIDEST * UNITS / 2)
+priv fn cap(at: IRect, scale: i64, row: u64, u: i64, wide: i64, text: str, tap: Tap) -> Cap {
+    let w = std.num.min(at.w, scaled(WIDEST, scale) * UNITS / 2)
     let x = at.x + (at.w - w) / 2
-    let high = (at.h - 2 * RIM) / 4
+    let rim = scaled(RIM, scale)
+    let high = (at.h - 2 * rim) / 4
     let from = u * w / UNITS
     Cap {
-        cell: IRect { x: x + from, y: at.y + RIM + row.to_i64() * high, w: (u + wide) * w / UNITS - from, h: high }
+        cell: IRect { x: x + from, y: at.y + rim + row.to_i64() * high, w: (u + wide) * w / UNITS - from, h: high }
         text: text.clone(), tap
     }
 }
 
 /// The key at a point, or the nearest one: rows that are shorter leave room at their ends.
-fn Board.cap_at(b: Board, at: IRect, x: i64, y: i64) -> Option<u64> {
+fn Board.cap_at(b: Board, at: IRect, scale: i64, x: i64, y: i64) -> Option<u64> {
     if !at.has(x, y) { return .None }
-    let caps = b.caps(at)
+    let caps = b.caps(at, scale)
     let best: Option<u64> = .None
     let least = std.i64.MAX
     for i in 0..caps.len() {

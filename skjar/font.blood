@@ -8,7 +8,11 @@ namespace skjar
     pub w: u64, pub h: u64, pub at: u64
 }
 
-pub struct Font { pub data: Vec<u8>, pub ascent: f32, pub descent: f32, pub glyphs: Vec<Glyph> }
+pub struct Font {
+    /// The size it was made for, in pixels.
+    pub px: f32
+    pub data: Vec<u8>, pub ascent: f32, pub descent: f32, pub glyphs: Vec<Glyph>
+}
 
 priv fn f32_le(mut r: std.bytes.Reader) -> f32 fails { FontError } {
     let v = r.u32_le() ?? { fail .Short }
@@ -18,11 +22,12 @@ priv fn f32_le(mut r: std.bytes.Reader) -> f32 fails { FontError } {
 pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
     if data.len() < 24 || data[0..4] != b"FBF1" { fail .Magic }
     let glyphs: Vec<Glyph> = []
+    let px: f32 = 0.0
     let ascent: f32 = 0.0
     let descent: f32 = 0.0
     {
         let r = std.bytes.Reader.new(data[4..data.len()])
-        let _ = f32_le(mut r)?
+        px = f32_le(mut r)?
         ascent = f32_le(mut r)?
         descent = f32_le(mut r)?
     }
@@ -44,7 +49,7 @@ pub fn Font.parse(move data: Vec<u8>) -> Font fails { FontError } {
         if bitmaps + off + (w + 1) / 2 * h > data.len() { fail .Short }
         glyphs.push(Glyph { code, advance, left, top, w, h, at: bitmaps + off })
     }
-    Font { data: move data, ascent, descent, glyphs: move glyphs }
+    Font { px, data: move data, ascent, descent, glyphs: move glyphs }
 }
 
 pub fn Font.find(f: Font, code: u32) -> Option<Glyph> {

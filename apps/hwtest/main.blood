@@ -22,10 +22,11 @@ fn show(mut u: skjar.Ui<Msg>, s: State) -> skjar.Damage {
 }
 
 fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> needs { std.sys.Fs } fails { Fault } {
-    let path = "skjar/fonts/Inter-16.fbf"
-    let raw = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Fault { msg: "can't read $path; run from the repository root" } }
-    let font = skjar.Font.parse(raw) catch { _ => fail Fault { msg: "$path is not a font" } }
-    skjar.Ui.new<Msg>(w, h, move font)
+    let fonts = skjar.Fonts.load("skjar/fonts") catch {
+        std.sys.IoError { path, .. } => fail Fault { msg: "can't read $path; run from the repository root" }
+        _ => fail Fault { msg: "a file in skjar/fonts is not a font" }
+    }
+    skjar.Ui.new<Msg>(w, h, move fonts)
 }
 
 fn headless(w: u64, h: u64, path: str, events: [skjar.Event]) needs { std.sys.Fs } fails { Fault } {
@@ -130,6 +131,7 @@ fn child(at: Setup)
     let u = new_ui(1, 1)?
     let screen = skjar.Screen.open(at.card, tty) catch { e => fail Fault { msg: e.message() } }
     u.resize(screen.width(), screen.height())
+    u.set_scale(screen.scale())
     std.sys.Stdio.eprintln("hwtest: running")
     let ran = try run(mut screen, mut u, at)
     screen.close()

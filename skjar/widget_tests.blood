@@ -163,7 +163,7 @@ test "list: taps, a scroll that selects nothing, the wheel and keys" {
         let .Some(r) = u.rect_of("list") else { assert false; return }
         let x = r.x + 20
         let y = r.y + EDGE + 4
-        let high = row_height(u.font)
+        let high = row_height(u.face)
         assert act_out(mut u, mut s, ["$x,$y"]) == [.Chose { at: 0 }]
         assert act_out(mut u, mut s, ["drag:$x,${y + 2 * high},$x,$y"]).is_empty()
         assert act_out(mut u, mut s, ["$x,$y"]) == [.Chose { at: 2 }]
@@ -258,13 +258,16 @@ test "after any events, partial repaints equal one full repaint" {
             .Tab, .BackTab, .Activate, .Key { key: .Left }, .Key { key: .Right }, .Key { key: .Up }, .Key { key: .Down }, .Key { key: .Home }
             .Key { key: .End }, .Key { key: .PageUp }, .Key { key: .PageDown }, .Key { key: .Backspace }, .Key { key: .Delete }, .Char { c: 32, again: false }, .Escape
         ]
-        verify.property(seed: 4, trials: 80) { mut t =>
+        verify.property(seed: 4, trials: 120) { mut t =>
             let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
             let tall = t.uint_span(0, 1) == 1
             let ask = t.uint_span(0, 1) == 1
             let s = Form { tall, more: true, ask, note: if t.uint_span(0, 1) == 1 { "Noted" } else { "" } }
+            // Half of them at another scale, and some change it on the way.
+            if t.uint_span(0, 1) == 1 { u.set_scale(STEPS[t.uint_span(0, 7)]) }
+            let _ = show_form(mut u, Form {})
             let now: Option<u64> = .None
-            if !ask && t.uint_span(0, 1) == 1 && u.rect_of("input") is .Some(r) {
+            if !ask && t.uint_span(0, 1) == 1 && u.rect_of("input") is .Some(r) && r.y + 9 < 380 {
                 // With the on-screen keyboard. This is still the short page.
                 for e in [Event.Finger, .Down { x: r.x + 9, y: r.y + 9 }, .Up { x: r.x + 9, y: r.y + 9 }] { let _ = u.event(e) }
                 assert u.board.open
@@ -274,7 +277,8 @@ test "after any events, partial repaints equal one full repaint" {
                 for _ in 0..t.uint_span(1, 3) {
                     let x = t.uint_span(0, 260).to_i64()
                     let y = t.uint_span(0, 380).to_i64()
-                    let e: Event = match t.uint_span(0, 13) {
+                    let e: Event = match t.uint_span(0, 14) {
+                        14 => if t.uint_span(0, 3) == 0 { .Zoom { steps: t.uint_span(0, 4).to_i64() - 2 } } else { .Finger }
                         9 => .Also { x, y }
                         10 => .AlsoMove { x, y }
                         11 => .AlsoUp { x, y }
@@ -342,6 +346,8 @@ test "goldens" {
         if !golden("dialog", ["tab"], { mut v => page(mut v); v.dialog("d", Box { w: .Px { n: 160 }, pad: 12, gap: 8 }, .None) { mut v => v.text("t", "Really do all of this?"); v.button("y", "Yes", .Go) } })? { bad.push("dialog") }
         if !golden("notice", [], { mut v => page(mut v); v.notice("n", "Two notices"); v.notice("m", "One is far too long for a single line") }, 220, 200)? { bad.push("notice") }
         if !golden("keys", ["tap:60,30"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("keys") }
+        if !golden("sizes", [], { mut v => sizes(.Title, mut v) })? { bad.push("sizes") }
+        if !golden("large", ["zoom:4", "tab", "tab"], { mut v => v.col("r", Box { pad: 10, gap: 8 }) { mut v => v.label("t", "At 200 percent", .Title); v.toggle("a", true, .Go); v.slider("s", .Fill, 30, 100, { to => .Slid { to } }); v.progress("p", .Fill, 60, 100); v.checks("c", ["On", "Off"], [true, false], { at => .Ticked { at } }); v.input("i", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 440, 480)? { bad.push("large") }
         assert bad == Vec<str>.new()
     }
 }
@@ -423,7 +429,7 @@ test "turned round half way, a glide goes back from where it is; without the tim
 
 test "wrapping: every word is there, lines fit, and long words break" {
     provide { std.sys.SystemFs } {
-        let f = inter()?
+        let f = Font.parse(std.sys.Fs.read("skjar/fonts/Inter-16.fbf")?)?
         verify.property(seed: 6, trials: 300) { mut t =>
             let text = ""
             for _ in 0..t.uint_span(0, 60) { text.push(["a", "W", " ", " ", "é", ".", "\n", "il"][t.uint_span(0, 7)]) }
@@ -461,7 +467,7 @@ test "text pushes down what follows; a long label leaves the button beside it in
         let u = Ui.new<Said>(220, 140, inter()?)
         show_bare(mut u, wordy)
         let (Option.Some(t), Option.Some(b), Option.Some(row)) = (u.rect_of("t"), u.rect_of("b"), u.rect_of("row")) else { assert false; return }
-        assert t.w == 200 && t.h == 2 * u.font.height() && row.y == t.y + t.h + 8
+        assert t.w == 200 && t.h == 2 * u.face.body.height() && row.y == t.y + t.h + 8
         assert b.x + b.w == 210
     }
 }
@@ -483,7 +489,7 @@ test "list: the wheel glides, and a tap on its way means the row that is seen" {
         let s = Form {}
         let .Some(i) = find_node(u, .Some("list")) else { assert false; return }
         let r = u.shown.nodes[i].rect
-        let (x, y, high) = (r.x + 20, r.y + EDGE + 4, row_height(u.font))
+        let (x, y, high) = (r.x + 20, r.y + EDGE + 4, row_height(u.face))
         let _ = show_form(mut u, s, .Some(MS))
         for _ in 0..2 { let _ = u.event(.Wheel { x, y, steps: -1 }) }
         assert scroll_of(u, i) == 0
@@ -596,7 +602,7 @@ priv fn turn_page(mut u: Ui<Said>, words: [str]) -> Vec<Said> {
 test "scroll area: a drag from a button moves the page and presses nothing; a tap means what is seen" {
     provide { std.sys.SystemFs } {
         let u = page_ui()?
-        let high = u.font.height() + 24
+        let high = u.face.body.height() + 24
         let end = 5 * high + 4 * 6 + 20 - 140
         assert scroll_end(u, 0) == end
         assert turn_page(mut u, ["50,20"]) == [.Ticked { at: 0 }]

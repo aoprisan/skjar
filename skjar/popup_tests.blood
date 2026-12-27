@@ -180,8 +180,8 @@ test "drop-down: a long list stays on the screen and opens where its item is" {
         show_bare(mut u, many_rows)
         let .Some(i) = find_node(u, .Some("a/list")) else { assert false; return }
         let r = u.shown.nodes[i].rect
-        let y = r.y + EDGE + 15 * row_height(u.font) - scroll_of(u, i)
-        assert r.y + r.h <= 200 && y >= r.y && y + row_height(u.font) <= r.y + r.h
+        let y = r.y + EDGE + 15 * row_height(u.face) - scroll_of(u, i)
+        assert r.y + r.h <= 200 && y >= r.y && y + row_height(u.face) <= r.y + r.h
         assert u.event(.Key { key: .Home }).is_none()
         show_bare(mut u, many_rows)
         assert scroll_of(u, i) == 0

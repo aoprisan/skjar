@@ -23,10 +23,11 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/cursor.blood` | Mouse cursor, drawn for the copy-out only |
 | `skjar/surface.blood` | Shadow surface, clip, fills, blending |
 | `skjar/font.blood` | fbui's `.fbf` bitmap fonts; wrapping and shortening text |
+| `skjar/scale.blood` | The scale, a font for each text size at it, and what suits a display. Pure |
 | `skjar/view.blood` | Declared tree and layout: all widths, then all heights |
 | `skjar/damage.blood` | The changed parts: a few boxes that never overlap. Pure |
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
-| `skjar/host.blood` | For programs: guard the console, wait with a limit, spell events for headless runs |
+| `skjar/host.blood` | For programs: guard the console, wait with a limit, load the fonts, spell events for headless runs |
 | `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on. Pure |
 | `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, pop-ups, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
@@ -37,7 +38,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/hwtest/main.blood` | Which process does what, and the UI's loop |
 | `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
-| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, turns the panel, does without DRM, kills the UI and the hardware test's backend, compares screens |
+| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter and the widgets by every input, switches consoles, turns the panel, makes it small and dense, does without DRM, kills the UI and the hardware test's backend, compares screens |
 
 ## Rules that aren't obvious
 
@@ -63,3 +64,4 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 20. **`Event.Finger` comes before a finger's `Down`**, never before a mouse's. With the on-screen keyboard, focus changes on `Up`: the page moves when it opens or closes, and must not do so under a press.
 21. **A press may end in `Cancel`** instead of `Up`: whatever drops a device or its records must send it. What repeats while held relies on it.
 22. **A `Pop` node is a root of its own**, after the page's: walk up with `View.above`, never `parent` until 0. Whatever a pointer or Tab can reach starts at `top_of`.
+23. **Every size in pixels goes through `Face.px`**, except what a program gave: `View.grow` has already scaled that. At 100 percent `px` changes nothing, so a forgotten one shows only at another scale: look at `zoom:4` as well. A new font size goes into `Fonts.load`.

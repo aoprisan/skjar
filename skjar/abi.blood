@@ -112,8 +112,11 @@ pub struct FbVar {
     pub xres: u32 = 0, pub yres: u32 = 0, pub xres_virtual: u32 = 0, pub yres_virtual: u32 = 0
     pub xoffset: u32 = 0, pub yoffset: u32 = 0, pub bits: u32 = 0, pub grayscale: u32 = 0
     pub red: FbBits = FbBits {}, pub green: FbBits = FbBits {}, pub blue: FbBits = FbBits {}, pub transp: FbBits = FbBits {}
+    pub nonstd: u32 = 0, pub activate: u32 = 0
+    /// Millimetres. 0 or all ones if the driver doesn't know.
+    pub mm_h: u32 = 0, pub mm_w: u32 = 0
     /// Timings and the like, which nothing here needs.
-    pub rest: [u32; 20] = [0; 20]
+    pub rest: [u32; 16] = [0; 16]
 }
 
 @repr(C) @derive(Copy, Eq, Show)

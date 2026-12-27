@@ -54,6 +54,8 @@ pub struct Seat {
     priv mods: u8 = 0, priv caps: bool = false
     /// How the picture is turned on the panel, which is what a touchscreen's positions are relative to.
     pub turn: Turn = .None
+    /// Percent. The same movement of a hand moves the pointer this much more pixels.
+    pub scale: i64 = 100
 }
 
 pub fn Seat.new(w: i64, h: i64, turn: Turn = .None) -> Seat { Seat { w, h, x: w / 2, y: h / 2, turn } }
@@ -85,6 +87,8 @@ pub struct Decoder {
     priv finger: Option<u64> = .None
     /// One more finger. Any others are ignored.
     priv second: Second = Second {}
+    /// What is left of a pixel after scaling, in hundredths.
+    priv rest_x: i64 = 0, priv rest_y: i64 = 0
     priv dx: i64 = 0, priv dy: i64 = 0, priv wheel: i64 = 0, priv moved: bool = false
     priv starts: bool = false, priv ends: bool = false, priv down: bool = false
     priv skipping: bool = false
@@ -229,7 +233,11 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     if d.how == .Pad { d.stroke(mut s, mut out) }
     let was = (s.x, s.y)
     if d.dx != 0 || d.dy != 0 {
-        s.point(s.x + d.dx, s.y + d.dy)
+        let x = d.dx * s.scale + d.rest_x
+        let y = d.dy * s.scale + d.rest_y
+        s.point(s.x + x / 100, s.y + y / 100)
+        d.rest_x = x % 100
+        d.rest_y = y % 100
         s.cursor = true
         d.dx = 0
         d.dy = 0
@@ -319,8 +327,8 @@ priv fn Decoder.stroke(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
         p.travel = std.num.min(p.travel.saturating_add(dx.abs() + dy.abs()), STILL + 1)
         if p.travel > STILL { p.busy = true }
         if p.scrolls {
-            // As far as the fingers go, at about 10 pixels a millimetre.
-            if count == 2 { p.rest_y += std.num.clamp(dy, -200_000, 200_000) * 10 }
+            // As far as the fingers go, at about 10 pixels a millimetre at 100 percent.
+            if count == 2 { p.rest_y += std.num.clamp(dy, -200_000, 200_000) * s.scale / 10 }
             let by = p.rest_y / 1000
             p.rest_y -= by * 1000
             if by != 0 { p.sum += by; d.pace.to(d.time, p.sum); out.push(.Scroll { x: s.x, y: s.y, by }); p.owes_end = true }
@@ -380,6 +388,11 @@ priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
     if f != 0 {
         if ctrl && alt && !again { s.vt = .Some(f.to_u8()) }
         return
+    }
+    if ctrl && !alt {
+        // Plus, also without Shift or on the number pad, minus, and 0.
+        let steps: Option<i64> = match code { 13 => .Some(1), 78 => .Some(1), 12 => .Some(-1), 74 => .Some(-1), 11 => .Some(0), _ => .None }
+        if steps is .Some(n) { out.push(.Zoom { steps: n }) }
     }
     if ctrl || alt { return }
     let named: Option<Key> = match code {

@@ -22,14 +22,14 @@ fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fail
             out.push("  crtc $id: $state\n")
         }
         for o in c.outputs {
-            out.push("  connector ${o.id} ${o.name()}: ${if o.connected { "connected" } else { "disconnected" }}, encoder ${o.encoder}\n")
+            out.push("  connector ${o.id} ${o.name()}: ${if o.connected { "connected" } else { "disconnected" }}, encoder ${o.encoder}, ${o.mm_w}x${o.mm_h} mm\n")
             for m in o.modes {
                 let star = if m.kind & skjar.DRM_MODE_PREFERRED != 0 { " preferred" } else { "" }
                 out.push("    ${m.hdisplay}x${m.vdisplay} @ ${m.vrefresh} Hz$star\n")
             }
         }
         out.push(match c.choose() {
-            .Some(at) => "  would use connector ${at.output}, crtc ${at.crtc}, ${at.mode.hdisplay}x${at.mode.vdisplay}\n"
+            .Some(at) => "  would use connector ${at.output}, crtc ${at.crtc}, ${at.mode.hdisplay}x${at.mode.vdisplay}, at ${skjar.scale_for(at.mode.hdisplay.to_i64(), at.mode.vdisplay.to_i64(), at.mm_w.to_i64(), at.mm_h.to_i64())} percent\n"
             .None => "  nothing here to draw on\n"
         })
     }

@@ -32,7 +32,7 @@ pub struct Node<Msg> {
     pub kind: Kind, pub pop: Pop, pub key: str, pub parent: u64
     /// One past this node's last descendant.
     pub end: u64
-    pub look: Box, pub text: str, pub on: bool
+    pub look: Box, pub text: str, pub size: TextSize, pub on: bool
     /// 0..=max for a bar or slider; the selected index, or -1, for a list. A scroll area's `max` is
     /// its content's height, `value` how far it is scrolled, and `on` whether it has a scroll bar.
     /// For a drop-down `on` means that it is a menu, and for a `Pop` that it shows.
@@ -53,7 +53,7 @@ pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
     Node {
-        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), on: false, value: 0, max: 0, items: [], act: move act
+        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], act: move act
         rect: IRect { x: 0, y: 0, w: 0, h: 0 }, seen: IRect { x: 0, y: 0, w: 0, h: 0 }
     }
 }
@@ -90,13 +90,17 @@ pub fn View.scroll<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<M
 }
 
 /// One line. If there isn't room for it, it ends in an ellipsis.
-pub fn View.label<Msg>(mut v: View<Msg>, key: str, text: str) {
-    let _ = add(mut v, node(.Label, key, Box {}, text, .None))
+pub fn View.label<Msg>(mut v: View<Msg>, key: str, text: str, size: TextSize = .Body) {
+    let n: Node<Msg> = node(.Label, key, Box {}, text, .None)
+    n.size = size
+    let _ = add(mut v, move n)
 }
 
 /// Text over as many lines as it needs, as wide as its column or its share of a row. Breaks at `\n` too.
-pub fn View.text<Msg>(mut v: View<Msg>, key: str, text: str) {
-    let _ = add(mut v, node(.Text, key, Box { w: .Fill }, text, .None))
+pub fn View.text<Msg>(mut v: View<Msg>, key: str, text: str, size: TextSize = .Body) {
+    let n: Node<Msg> = node(.Text, key, Box { w: .Fill }, text, .None)
+    n.size = size
+    let _ = add(mut v, move n)
 }
 
 pub fn View.button<Msg>(mut v: View<Msg>, key: str, text: str, move msg: Msg) {
@@ -259,16 +263,21 @@ priv fn fixed(s: Size, fit: i64) -> i64 { match s { .Px { n } => n, _ => fit } }
 priv const EDGE: i64 = 6
 priv const CHECK: i64 = 22
 
-priv fn row_height(font: Font) -> i64 { font.height() + 12 }
+priv fn row_height(face: Face) -> i64 { face.body.height() + face.px(12) }
 
 /// What a scroll area's bar takes from its width.
 priv const BAR: i64 = 12
 
+/// From what the program asked for to pixels. Once, before `layout`.
+fn View.grow<Msg>(mut v: View<Msg>, scale: i64) {
+    for i in 0..v.nodes.len() { v.nodes[i].look = v.nodes[i].look.scaled(scale) }
+}
+
 /// Lays out as if nothing were scrolled. The page gets `area`, and pop-ups `room`. An area that turns out to need a scroll bar makes its
 /// children narrower, and so perhaps taller: then all of it is done again.
-pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: Option<IRect> = .None) {
+pub fn View.layout<Msg>(mut v: View<Msg>, face: Face, area: IRect, room: Option<IRect> = .None) {
     loop {
-        v.lay(font, area, room ?? area)
+        v.lay(face, area, room ?? area)
         let again = false
         for i in 0..v.nodes.len() {
             if v.nodes[i].kind != .Scroll || v.nodes[i].on || v.nodes[i].max <= v.nodes[i].rect.h { continue }
@@ -281,12 +290,12 @@ pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: Option<
 
 /// Moves what is inside a scroll area `i` up by its offset, and notes which part of each node is in view. Goes
 /// from the root down, one node at a time; `limits` holds where each node's children may show.
-fn View.place<Msg>(mut v: View<Msg>, i: u64, font: Font, area: IRect, room: IRect, mut limits: Vec<IRect>) {
+fn View.place<Msg>(mut v: View<Msg>, i: u64, face: Face, area: IRect, room: IRect, mut limits: Vec<IRect>) {
     if v.nodes[i].kind == .Pop {
         // Only a dialog paints more than its box: it dims all the rest.
         v.nodes[i].seen = if v.nodes[i].pop == .Dialog { area.cover(room) } else { IRect { x: 0, y: 0, w: 0, h: 0 } }
         limits.push(if v.nodes[i].on { room } else { IRect { x: 0, y: 0, w: 0, h: 0 } })
-        if v.nodes[i].pop == .Menu { v.hang(i, font, room) }
+        if v.nodes[i].pop == .Menu { v.hang(i, face, room) }
         return
     }
     let limit = if i == 0 { area } else { limits[v.nodes[i].parent] }
@@ -294,48 +303,49 @@ fn View.place<Msg>(mut v: View<Msg>, i: u64, font: Font, area: IRect, room: IRec
     let seen = r.clip(limit)
     v.nodes[i].seen = seen
     if v.nodes[i].kind != .Scroll { limits.push(limit); return }
-    if v.nodes[i].on { r.w -= BAR }
+    if v.nodes[i].on { r.w -= face.px(BAR) }
     limits.push(r.clip(limit))
     for c in i + 1..v.nodes[i].end { v.nodes[c].rect.y -= v.nodes[i].value }
 }
 
 /// Puts an open drop-down's list below its line, or above if there is more room. Only now is it known
 /// where that line is.
-priv fn View.hang<Msg>(mut v: View<Msg>, i: u64, font: Font, room: IRect) {
+priv fn View.hang<Msg>(mut v: View<Msg>, i: u64, face: Face, room: IRect) {
+    let (rind, edge, gap) = (face.px(RIND), face.px(EDGE), face.px(4))
     let a = v.nodes[i].rect
     for k in 0..i { if v.nodes[k].key == v.nodes[i].text { a = v.nodes[k].rect } }
     let widest: i64 = 0
-    for t in v.nodes[i + 2].items { widest = std.num.max(widest, font.width(t)) }
+    for t in v.nodes[i + 2].items { widest = std.num.max(widest, face.body.width(t)) }
     // What `paint_list` leaves beside its text.
-    let w = std.num.min(std.num.max(a.w, widest + 26 + 2 * EDGE + 2 * RIND), room.w)
-    let want = v.nodes[i + 2].items.len().to_i64() * row_height(font) + 2 * EDGE + 2 * RIND
-    let below = room.y + room.h - (a.y + a.h) - 4
-    let above = a.y - room.y - 4
+    let w = std.num.min(std.num.max(a.w, widest + face.px(10) + 2 * face.px(8) + 2 * edge + 2 * rind), room.w)
+    let want = v.nodes[i + 2].items.len().to_i64() * row_height(face) + 2 * edge + 2 * rind
+    let below = room.y + room.h - (a.y + a.h) - gap
+    let above = a.y - room.y - gap
     let under = want <= below || below >= above
     let h = std.num.clamp(want, 0, std.num.max(if under { below } else { above }, 0))
-    let r = IRect { x: std.num.clamp(a.x, room.x, room.x + room.w - w), y: if under { a.y + a.h + 4 } else { a.y - 4 - h }, w, h }
+    let r = IRect { x: std.num.clamp(a.x, room.x, room.x + room.w - w), y: if under { a.y + a.h + gap } else { a.y - gap - h }, w, h }
     v.nodes[i + 1].rect = r
-    v.nodes[i + 2].rect = IRect { x: r.x + RIND, y: r.y + RIND, w: r.w - 2 * RIND, h: r.h - 2 * RIND }
+    v.nodes[i + 2].rect = IRect { x: r.x + rind, y: r.y + rind, w: r.w - 2 * rind, h: r.h - 2 * rind }
 }
 
 /// Dialogs go to the middle, notices to the bottom, one above the other. No larger than there is room.
-priv fn View.float<Msg>(mut v: View<Msg>, p: u64, across: bool, room: IRect, mut low: i64) {
+priv fn View.float<Msg>(mut v: View<Msg>, p: u64, across: bool, face: Face, room: IRect, mut low: i64) {
     v.nodes[p].rect = room
     if v.nodes[p].pop == .Menu { return }
     let c = p + 1
-    let most = std.num.max((if across { room.w } else { room.h }) - 2 * MARGIN, 0)
+    let most = std.num.max((if across { room.w } else { room.h }) - 2 * face.px(MARGIN), 0)
     let long = if v.nodes[c].fills(across) { most } else { std.num.min(v.nodes[c].long(across), most) }
     let start = (if across { room.x + (room.w - long) / 2 } else { room.y + (room.h - long) / 2 })
     if !across && v.nodes[p].pop == .Notice && v.nodes[p].on {
         start = low - long
-        low = start - MARGIN / 2
+        low = start - face.px(MARGIN) / 2
     }
     v.nodes[c].put(across, start, long)
 }
 
 /// Widths first, since the height of text depends on them; then heights. Each from the leaves up,
 /// then from the root down. `.Fill` children share what the others leave.
-priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: IRect) {
+priv fn View.lay<Msg>(mut v: View<Msg>, face: Face, area: IRect, room: IRect) {
     if v.nodes.is_empty() { return }
     for i in 0..v.nodes.len() { v.nodes[i].rect = IRect { x: 0, y: 0, w: 0, h: 0 } }
     for across in [true, false] {
@@ -343,7 +353,7 @@ priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: IRect) {
         while i > 0 {
             i -= 1
             let look = v.nodes[i].look
-            let fit = (if across { v.fit_width(i, font) } else { v.fit_height(i, font) }) + 2 * look.pad
+            let fit = (if across { v.fit_width(i, face) } else { v.fit_height(i, face) }) + 2 * look.pad
             if !across && v.nodes[i].kind == .Scroll { v.nodes[i].max = fit }
             if across { v.nodes[i].rect.w = fixed(look.w, fit) } else { v.nodes[i].rect.h = fixed(look.h, fit) }
         }
@@ -354,27 +364,27 @@ priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect, room: IRect) {
             v.nodes[0].rect.y = area.y
             v.nodes[0].rect.h = area.h
         }
-        let low = room.y + room.h - MARGIN
+        let low = room.y + room.h - face.px(MARGIN)
         for p in 0..v.nodes.len() {
             let kind = v.nodes[p].kind
-            if kind == .Pop { v.float(p, across, room, mut low) }
-            if kind == .Col || kind == .Row || kind == .Scroll { if across == (kind == .Row) { v.line_up(p, across) } else { v.stretch(p, across) } }
+            if kind == .Pop { v.float(p, across, face, room, mut low) }
+            if kind == .Col || kind == .Row || kind == .Scroll { if across == (kind == .Row) { v.line_up(p, across) } else { v.stretch(p, across, face) } }
         }
     }
 }
 
-priv fn View.fit_width<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
+priv fn View.fit_width<Msg>(v: View<Msg>, i: u64, face: Face) -> i64 {
     match v.nodes[i].kind {
-        .Label => font.width(v.nodes[i].text)
-        .Button => font.width(v.nodes[i].text)
-        .Toggle => 56
-        .Check => CHECK + 10 + font.width(v.nodes[i].text)
+        .Label => face.font_view(v.nodes[i].size).width(v.nodes[i].text)
+        .Button => face.body.width(v.nodes[i].text)
+        .Toggle => face.px(56)
+        .Check => face.px(CHECK) + face.px(10) + face.body.width(v.nodes[i].text)
         .Row => v.around(i, true)
         .Col => v.around(i, true)
-        .Scroll => v.around(i, true) + if v.nodes[i].on { BAR } else { 0 }
-        .Text if v.nodes[i].look.w == .Fit => widest_of(font, v.nodes[i].text.lines())
-        .Drop => std.num.max(widest_of(font, v.nodes[i].items), font.width(v.nodes[i].text)) + 2 * PAD + HANDLE
-        _ => 200
+        .Scroll => v.around(i, true) + if v.nodes[i].on { face.px(BAR) } else { 0 }
+        .Text if v.nodes[i].look.w == .Fit => widest_of(face.font_view(v.nodes[i].size), v.nodes[i].text.lines())
+        .Drop => std.num.max(widest_of(face.body, v.nodes[i].items), face.body.width(v.nodes[i].text)) + 2 * face.px(PAD) + face.px(HANDLE)
+        _ => face.px(200)
     }
 }
 
@@ -388,18 +398,21 @@ priv fn widest_of(font: Font, lines: [str]) -> i64 {
 priv const HANDLE: i64 = 24
 
 /// Only once the widths are known.
-priv fn View.fit_height<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
+priv fn View.fit_height<Msg>(v: View<Msg>, i: u64, face: Face) -> i64 {
     match v.nodes[i].kind {
-        .Label => font.height()
-        .Text => font.wrap(v.nodes[i].text, v.nodes[i].rect.w).len().to_i64() * font.height()
-        .Button => font.height()
-        .Toggle => 30
-        .Check => std.num.max(CHECK, font.height())
-        .Bar => 8
-        .Slider => 24
-        .List => 5 * row_height(font) + 2 * EDGE
-        .Input => font.height() + 20
-        .Drop => font.height() + 20
+        .Label => face.font_view(v.nodes[i].size).height()
+        .Text => {
+            let font = face.font_view(v.nodes[i].size)
+            font.wrap(v.nodes[i].text, v.nodes[i].rect.w).len().to_i64() * font.height()
+        }
+        .Button => face.body.height()
+        .Toggle => face.px(30)
+        .Check => std.num.max(face.px(CHECK), face.body.height())
+        .Bar => face.px(8)
+        .Slider => face.px(24)
+        .List => 5 * row_height(face) + 2 * face.px(EDGE)
+        .Input => face.body.height() + face.px(20)
+        .Drop => face.body.height() + face.px(20)
         .Pop => 0
         .Col => v.around(i, false)
         .Scroll => v.around(i, false)
@@ -440,9 +453,9 @@ priv fn View.line_up<Msg>(mut v: View<Msg>, p: u64, across: bool) {
 }
 
 /// The other direction, in which each child has the parent to itself.
-priv fn View.stretch<Msg>(mut v: View<Msg>, p: u64, across: bool) {
+priv fn View.stretch<Msg>(mut v: View<Msg>, p: u64, across: bool, face: Face) {
     let pad = v.nodes[p].look.pad
-    let room = v.nodes[p].long(across) - 2 * pad - if across && v.nodes[p].on { BAR } else { 0 }
+    let room = v.nodes[p].long(across) - 2 * pad - if across && v.nodes[p].on { face.px(BAR) } else { 0 }
     let start = v.nodes[p].start(across) + pad
     for c in v.children(p) {
         let long = v.nodes[c].long(across)

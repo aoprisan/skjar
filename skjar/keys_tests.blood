@@ -3,7 +3,7 @@ namespace skjar
 /// The middle of the key with this text, on the keyboard as it is.
 priv fn key_at(u: Ui<Said>, text: str) -> Option<(i64, i64)> {
     let .Some(r) = u.board.at else { return .None }
-    for c in u.board.caps(r) { if c.text == text { return .Some((c.cell.x + c.cell.w / 2, c.cell.y + c.cell.h / 2)) } }
+    for c in u.board.caps(r, u.face.scale) { if c.text == text { return .Some((c.cell.x + c.cell.w / 2, c.cell.y + c.cell.h / 2)) } }
     .None
 }
 
@@ -32,23 +32,23 @@ priv fn tap_node(mut u: Ui<Said>, mut s: Form, key: str) {
 
 test "keys: every one is its own nearest, none overlap, and all of US ASCII can be typed" {
     for (w, h) in [(260i64, 380i64), (640, 360), (1920, 1080), (1080, 1920)] {
-        let at = board_area(IRect { x: 0, y: 0, w, h })
+        let at = board_area(IRect { x: 0, y: 0, w, h }, 100)
         assert at.y + at.h == h && at.w == w && at.h * 7 <= h * 4 + 56
         let typed_by: Vec<u32> = []
         for (page, shift) in [(0u64, Shift.Off), (0, .Once), (1, .Off), (2, .Off)] {
             let b = Board { page, shift }
-            let caps = b.caps(at)
+            let caps = b.caps(at, 100)
             for i in 0..caps.len() {
                 let c = caps[i].cell
                 assert c.clip(at) == c && c.w >= 20
-                assert b.cap_at(at, c.x, c.y) == .Some(i) && b.cap_at(at, c.x + c.w - 1, c.y + c.h - 1) == .Some(i)
+                assert b.cap_at(at, 100, c.x, c.y) == .Some(i) && b.cap_at(at, 100, c.x + c.w - 1, c.y + c.h - 1) == .Some(i)
                 for j in 0..i { assert c.clip(caps[j].cell).is_empty() }
                 if caps[i].tap is .Type { c } { typed_by.push(c) }
             }
         }
         for c in 32u32..127 { assert typed_by.contains(c) }
         // Left of the shorter second row.
-        assert Board {}.cap_at(at, 0, at.y + RIM + (at.h - 2 * RIM) / 4 + 2) == .Some(10)
+        assert Board {}.cap_at(at, 100, 0, at.y + RIM + (at.h - 2 * RIM) / 4 + 2) == .Some(10)
     }
 }
 

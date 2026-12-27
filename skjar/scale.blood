@@ -1,0 +1,93 @@
+/// How large everything is. Programs and `ui` give sizes as for an ordinary monitor; `Face.px` turns
+/// them into pixels. Text isn't stretched: each size has a font of its own, so it stays sharp. Pure.
+namespace skjar
+
+/// 12, 16 and 24 pixels at 100 percent.
+@derive(Copy, Eq, Show) pub enum TextSize { Small, Body, Title }
+
+/// Percent. There is a font for the body text of each.
+priv const STEPS: [i64; 8] = [75, 100, 125, 150, 175, 200, 250, 300]
+
+/// The same typeface in several sizes.
+pub struct Fonts { priv all: Vec<Font> }
+
+/// At least one. With a single one all text has its size, whatever the scale.
+pub fn Fonts.of(move all: Vec<Font>) -> Fonts {
+    assert !all.is_empty()
+    Fonts { all: move all }
+}
+
+/// The largest that isn't larger than `px`, or else the smallest.
+priv fn Fonts.best(f: Fonts, px: i64) -> Font {
+    let at: u64 = 0
+    for i in 0..f.all.len() {
+        let (new, old) = (f.all[i].px, f.all[at].px)
+        let fits = new <= px.to_f32()
+        if (fits && (new > old || old > px.to_f32())) || (!fits && new < old) { at = i }
+    }
+    f.all[at].clone()
+}
+
+/// A scale, and the fonts for it.
+pub struct Face { pub scale: i64, pub small: Font, pub body: Font, pub title: Font }
+
+pub fn Face.new(fonts: Fonts, scale: i64) -> Face {
+    Face { scale, small: fonts.best(scaled(12, scale)), body: fonts.best(scaled(16, scale)), title: fonts.best(scaled(24, scale)) }
+}
+
+pub fn Face.px(f: Face, n: i64) -> i64 { scaled(n, f.scale) }
+
+fn Face.font_view(f: Face, size: TextSize) -> view Font { match size { .Small => f.small, .Body => f.body, .Title => f.title } }
+
+/// To the nearest pixel, but something never becomes nothing.
+fn scaled(n: i64, scale: i64) -> i64 {
+    if scale == 100 || n <= 0 { return n }
+    std.num.max((n * scale + 50) / 100, 1)
+}
+
+priv fn Size.scaled(s: Size, scale: i64) -> Size { match s { .Px { n } => .Px { n: scaled(n, scale) }, _ => s } }
+
+/// What a program asked for, in pixels.
+fn Box.scaled(b: Box, scale: i64) -> Box {
+    Box { w: b.w.scaled(scale), h: b.h.scaled(scale), pad: scaled(b.pad, scale), gap: scaled(b.gap, scale), radius: scaled(b.radius, scale), bg: b.bg }
+}
+
+/// The nearest step to a scale.
+pub fn step_near(scale: i64) -> i64 {
+    let best = STEPS[0]
+    for s in STEPS { if (s - scale).abs() < (best - scale).abs() { best = s } }
+    best
+}
+
+/// `by` steps larger, or smaller.
+fn step_from(scale: i64, by: i64) -> i64 {
+    let at: i64 = 0
+    for i in 0..STEPS.len() { if STEPS[i] == step_near(scale) { at = i.to_i64() } }
+    STEPS[std.num.clamp(at + std.num.clamp(by, -8, 8), 0, STEPS.len().to_i64() - 1).to_u64()]
+}
+
+/// Dots an inch at which nothing needs scaling: a desktop monitor has 90 to 110.
+priv const PLAIN: i64 = 110
+/// A program can count on this much room, whatever the display says about itself.
+priv const LEAST: (i64, i64) = (800, 480)
+/// In millimetres, corner to corner. Larger ones are looked at from across a room.
+priv const NEARBY: i64 = 1000
+
+/// The scale that suits a display of `w` by `h` pixels that says it measures `mm_w` by `mm_h`. Many
+/// say nothing, or only their proportions; then, as for a television, the pixels decide.
+pub fn scale_for(w: i64, h: i64, mm_w: i64, mm_h: i64) -> i64 {
+    let (long, short) = (std.num.max(w, h), std.num.min(w, h))
+    let (mm_long, mm_short) = (std.num.clamp(std.num.max(mm_w, mm_h), 0, 100_000), std.num.clamp(std.num.min(mm_w, mm_h), 0, 100_000))
+    if short <= 0 { return 100 }
+    let want = short * 100 / 1080
+    if mm_short > 0 && mm_long * mm_long + mm_short * mm_short <= NEARBY * NEARBY {
+        let dots = long * 254 / (mm_long * 10)
+        let down = short * 254 / (mm_short * 10)
+        // Pixels are square, and no panel has as many as 1000 to the inch.
+        if dots * 4 <= down * 5 && down * 4 <= dots * 5 && dots < 1000 { want = dots * 100 / PLAIN }
+    }
+    let most = std.num.min(long * 100 / LEAST.0, short * 100 / LEAST.1)
+    let best: i64 = 100
+    for s in STEPS { if s > 100 && s <= most && (s - want).abs() < (best - want).abs() { best = s } }
+    best
+}

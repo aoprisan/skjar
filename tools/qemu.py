@@ -24,6 +24,8 @@ APPS = ["counter", "outputs", "widgets", "hwtest"]
 MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
+# Millimetres; the kernel passes on whole centimetres. Sharp enough for 200 percent, but then a program would have too little room: 150.
+DENSE = (150, 90)
 # What the `widgets` lane does, in the words of skjar's `events_of`.
 FORM = ["drag:507,86,1000,86", "drag:300,330,300,230", "300,216", "wheel:300,216,-2", "300,216", "673,253", "900,330",
         "type:-7", "backspace", "home", "type:x"]
@@ -59,7 +61,8 @@ SCRIPTS = {
     "right": "counter --screen /dev/dri/card0 /dev/tty 300 90 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "tilted": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "over": "counter --screen /dev/fb0 /dev/tty 300 180 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
-    "bare": "counter --child /dev/dri/card0 /dev/tty 300 0 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "twice": "counter --screen /dev/dri/card0 /dev/tty 300 auto 200 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "bare": "counter --child /dev/dri/card0 /dev/tty 300 0 auto > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
 }
 
 
@@ -133,11 +136,28 @@ def unpack_module(src, to):
         shutil.copy(src, to)
 
 
+def edid(w, h, mm_w, mm_h):
+    """What a display of this size says about itself."""
+    # 60 Hz, with 160 columns and 23 lines of blanking.
+    clock = round((w + 160) * (h + 23) * 60 / 10000)
+    timing = struct.pack("<H", clock) + bytes([
+        w & 255, 160, w >> 8 << 4, h & 255, 23, h >> 8 << 4, 48, 32, 3 << 4 | 6, 0,
+        mm_w & 255, mm_h & 255, mm_w >> 8 << 4 | mm_h >> 8, 0, 0, 0x1a])
+    name = b"\0\0\0\xfc\0" + b"small\n".ljust(13)
+    head = bytes.fromhex("00ffffffffffff00") + b"\x4d\x4b" + bytes(6) + bytes([1, 36, 1, 4, 0xa5, mm_w // 10, mm_h // 10, 120, 2])
+    raw = head + bytes(10) + bytes(3) + b"\1" * 16 + timing + name + bytes(36) + b"\0"
+    assert len(raw) == 127
+    return raw + bytes([-sum(raw) & 255])
+
+
 def initramfs(modules):
     root = f"{OUT}/root"
     new_root(root, APPS)
     os.makedirs(f"{root}/mod")
     os.makedirs(f"{root}/t")
+    os.makedirs(f"{root}/lib/firmware/edid", exist_ok=True)
+    with open(f"{root}/lib/firmware/edid/dense.bin", "wb") as f:
+        f.write(edid(W, H, *DENSE))
     for m in MODS:
         unpack_module(glob.glob(f"{modules}/kernel/drivers/**/{m}.ko*", recursive=True)[0], f"{root}/mod/{m}.ko")
     write_scripts(root, {**{f"t/{k}": v for k, v in SCRIPTS.items()}, "init": INIT, "bin/pid_of": PID_OF})
@@ -335,8 +355,8 @@ class Lane:
         except TimeoutError as e:
             self.check(f"{what}: {e}", False)
 
-    def sees(self, what, want, cursor=None):
-        """The screen shows `want`, and a cursor only at `cursor`."""
+    def sees(self, what, want, cursor=None, dot=1):
+        """The screen shows `want`, and a cursor only at `cursor`, each of its dots that many pixels wide."""
         name, end = re.sub(r"\W+", "-", what), time.time() + 5
         while True:
             now = self.g.shot(name)[2]
@@ -348,8 +368,8 @@ class Lane:
                     w, h = want[:2]
                     rows = [px[r * w * 3:(r + 1) * w * 3] for r in range(h)]
                     if inside:
-                        return [r[x * 3:(x + 12) * 3] for r in rows[y:y + 19]]
-                    return rows[:y] + [r[:x * 3] + r[(x + 12) * 3:] for r in rows[y:y + 19]] + rows[y + 19:]
+                        return [r[x * 3:(x + 12 * dot) * 3] for r in rows[y:y + 19 * dot]]
+                    return rows[:y] + [r[:x * 3] + r[(x + 12 * dot) * 3:] for r in rows[y:y + 19 * dot]] + rows[y + 19 * dot:]
                 ok = cut(now, False) == cut(want[2], False) and cut(now, True) != cut(want[2], True)
             if ok or time.time() > end:
                 return self.check(what, ok)
@@ -881,6 +901,52 @@ def popups(t):
     t.back("after Escape")
 
 
+def dense(t):
+    """A small panel with many pixels says how small it is, and everything is drawn larger."""
+    finger = fingers(t)
+    done = ["zoom:2"]
+
+    def frame(name):
+        return render(name, *done, app="widgets")
+
+    got = t.g.sh("outputs").strip()
+    t.say("     " + got.replace("\n", "\n     "))
+    t.check("the kernel passes on what the display measures", f"{DENSE[0]}x{DENSE[1]} mm" in got and "1280x800, at 150 percent" in got)
+    t.start("form")
+    first = frame("dense0")
+    t.check("the headless render is larger, too", first != t.frames["form0"])
+    t.sees("150 percent by itself", first)
+    tablet_to(t, (300, 40))
+    t.sees("a cursor shows there, and nothing else", first, (300, 40), 2)
+    now, low = t.g.shot("cursor")[2], (62 * W + 300) * 3
+    # Its 11th row, of ten filled dots: a cursor of the plain size ends before.
+    t.check("it is twice as large", now[low:low + 60] != first[2][low:low + 60])
+    row = (300, 372)
+    finger(0, "begin", row)
+    finger(0, "end")
+    done.append("tap:%d,%d" % row)
+    want = frame("dense1")
+    t.logs("a finger picks the row it is on", "picked Option.Some { value: 1 }")
+    t.sees("the screen agrees, without a cursor", want)
+    t.g.press("ctrl", "equal")
+    done.append("zoom:1")
+    t.sees("Ctrl-plus: 175 percent", frame("dense2"))
+    for _ in range(3):
+        t.g.press("ctrl", "minus")
+    done.append("zoom:-3")
+    t.sees("Ctrl-minus: 100 percent", frame("dense3"))
+    t.g.press("ctrl", "0")
+    t.sees("Ctrl-0: as at the start", want)
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+    t.start("twice")
+    t.sees("a program told 200 percent", render("dense4", "zoom:4"))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after that")
+
+
 def turn(picture, degrees):
     """Clockwise."""
     w, h, px = picture
@@ -1102,6 +1168,7 @@ LANES = {
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
     typing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
+    dense: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
@@ -1115,7 +1182,8 @@ def direct(vmlinuz, old=False, more="", size=(W, H)):
             "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1" + " old_card" * old + more, *card]
 
 
-KERNEL_ARGS = {tilted: " video=Virtual-1:panel_orientation=left_side_up", touchpad: " touchpad"}
+KERNEL_ARGS = {tilted: " video=Virtual-1:panel_orientation=left_side_up", touchpad: " touchpad",
+               dense: " drm.edid_firmware=Virtual-1:edid/dense.bin"}
 
 
 def lane(vmlinuz, frames, checks):
@@ -1150,7 +1218,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, popups))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, popups, dense))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

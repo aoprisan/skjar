@@ -15,6 +15,13 @@ pub fn guard(tty: str, args: [str]) -> Ended
     supervise(fd, cmd)?
 }
 
+/// Every size of the typeface that skjar comes with. Together about 650 kB.
+pub fn Fonts.load(folder: str) -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let all: Vec<Font> = []
+    for px in [12u64, 16, 20, 24, 28, 32, 36, 40, 48, 56, 72] { all.push(Font.parse(std.sys.Fs.read("$folder/Inter-$px.fbf")?)?) }
+    Fonts.of(move all)
+}
+
 pub fn open_tty(path: str) -> i32 needs { std.os.Libc } fails { std.sys.IoError } {
     std.os.Libc.open(path, 0x80102, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
 }
@@ -93,7 +100,8 @@ fn Hold.hear(mut h: Hold, events: [Event], now: u64) -> Option<u64> {
 priv const FRAME: u64 = 16_666_667
 
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
-/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, and `type:TEXT`.
+/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, `zoom:STEPS`, and
+/// `type:TEXT`.
 pub fn events_of(word: str) -> Option<Vec<Event>> {
     let at = word.find(":") catch { std.NotFound { .. } => word.len() }
     let rest = word[std.num.min(at + 1, word.len())..word.len()].clone()
@@ -102,6 +110,10 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         let out: Vec<Event> = []
         for c in rest.chars() { out.push(.Char { c, again: false }) }
         return .Some(move out)
+    }
+    if verb == "zoom" && at < word.len() {
+        let n: Option<i64> = try std.num.parse_i64(rest)
+        return if n is .Some(steps) { .Some([.Zoom { steps }]) } else { .None }
     }
     if verb == "tap" || verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
         let n: Vec<i64> = []

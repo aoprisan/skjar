@@ -218,6 +218,25 @@ Limits:
 - Without a time in `show`, as in `hwtest`, a notice stays until it is tapped or no longer declared.
 - A menu's items are plain lines: no icons, no submenus, none greyed out.
 
+## Phase 11: text sizes and scaling. Done headless and in QEMU, not yet on hardware
+
+All text was 16 pixels high before, which is tiny on a display with many pixels.
+
+- `label` and `text` take a size: `.Small` (12), `.Body` (16, as before) or `.Title` (24).
+- `Ui.set_scale` draws everything larger or smaller: 75, 100, 125, 150, 175, 200, 250 or 300 percent. It covers the library's own sizes, those a program gives, how far a finger may slip, the on-screen keyboard, and the mouse cursor and its speed. Programs go on giving sizes as for 100 percent, where not one pixel changed.
+- Text isn't stretched. There are eleven fonts, and at each step the body text has one of exactly its size. The new ones, 28 to 72, were made like the four from fbui, with its `make_bitmap_font` from its `Inter-Regular.ttf`. The same run gives those four again byte for byte.
+- `Screen.scale` says what suits the display, from its pixels and the millimetres it reports: 100 at 110 dots an inch. A program always keeps room for 800x480. Televisions, and displays that report nothing or nonsense, go by their pixels: 200 percent for 4K. `outputs` prints it.
+- Ctrl-plus, Ctrl-minus and Ctrl-0 (`Event.Zoom`) change it while a program runs. Programs do nothing for that. Headless, the word is `zoom:STEPS`.
+
+Headless: at every step each widget is in proportion and takes its taps, and the on-screen keyboard types; random events at random scales, some changed on the way, repaint in parts exactly as in full. In QEMU 8.2, the new lane `dense` gives a 1280x800 display an EDID that says 150x90 mm: the widgets come up at 150 percent, and the keys change that, compared with the headless render.
+
+Limits:
+
+- `.Small` and `.Title` take the nearest smaller font where there is none of just their size, such as 28 for 30.
+- The guess about televisions is a guess: nobody has looked at one.
+- The change isn't kept: a program starts with the display's scale again.
+- For `/dev/fb0` the reported size is used, too, but no driver in QEMU reports one.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

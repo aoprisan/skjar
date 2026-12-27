@@ -1,0 +1,203 @@
+namespace skjar
+
+test "scale: what suits a display by its size, and by its pixels when that is unknown or nonsense" {
+    let cases = [
+        (1920i64, 1080i64, 527i64, 296i64, 100i64) // 24 inches
+        (2560, 1440, 597, 336, 100) // 27 inches
+        (3840, 2160, 597, 336, 150)
+        (2160, 3840, 336, 597, 150) // on its side
+        (1920, 1080, 309, 174, 150) // a 14 inch laptop
+        (3840, 2160, 344, 194, 250)
+        (1080, 2400, 70, 155, 200) // a phone: more would leave too little room
+        (800, 480, 155, 93, 100)
+        (1024, 600, 154, 86, 125)
+        (640, 480, 40, 30, 100)
+        (3840, 2160, 1210, 680, 200) // a television
+        (1920, 1080, 1210, 680, 100)
+        (3840, 2160, 0, 0, 200)
+        (3840, 2160, 16, 9, 200) // proportions only
+        (3840, 2160, 600, 600, 200)
+        (1280, 800, 4_294_967_295, 4_294_967_295, 100) // fbdev's "don't know"
+        (7680, 4320, 0, 0, 300)
+        (1, 1, 1, 1, 100), (0, 0, 0, 0, 100), (30_000, 1, 1, 0, 100)
+    ]
+    for (w, h, mw, mh, want) in cases { assert scale_for(w, h, mw, mh) == want }
+}
+
+test "scale: steps stop at both ends" {
+    assert step_from(100, 1) == 125 && step_from(100, -1) == 75 && step_from(75, -1) == 75 && step_from(100, 1000) == 300
+    assert step_near(0) == 75 && step_near(160) == 150 && step_near(9999) == 300
+    for s in STEPS { assert scaled(0, s) == 0 && scaled(1, s) >= 1 && scaled(100, s) == s }
+}
+
+test "scale: body text has a font of just the right size at each step, and no text one that is too large" {
+    provide { std.sys.SystemFs } {
+        let fonts = inter()?
+        for s in STEPS {
+            let f = Face.new(fonts, s)
+            assert f.body.px.to_i64() == 16 * s / 100
+            assert f.title.px.to_i64() <= scaled(24, s) && f.title.px > f.body.px
+            assert f.small.px <= f.body.px && (s == 75 || f.small.px.to_i64() <= scaled(12, s))
+        }
+        // One font only is better than none.
+        let one = Fonts.of([Font.parse(std.sys.Fs.read("skjar/fonts/Inter-20.fbf")?)?])
+        assert Face.new(one, 75).title.px == 20.0 && Face.new(one, 300).small.px == 20.0
+    }
+}
+
+/// A form at `scale` on a screen that is as much larger.
+priv fn scaled_form(scale: i64, s: Form) -> Ui<Said> needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let u = Ui.new<Said>((260 * scale / 100).to_u64(), (380 * scale / 100).to_u64(), inter()?)
+    u.set_scale(scale)
+    let _ = show_form(mut u, s)
+    u
+}
+
+test "scale: at each step every widget is in proportion and takes its taps and keys" {
+    provide { std.sys.SystemFs } {
+        let plain = scaled_form(100, Form {})?
+        for scale in STEPS {
+            let s = Form {}
+            let u = scaled_form(scale, s)?
+            assert u.shown.nodes.len() == plain.shown.nodes.len()
+            for i in 0..u.shown.nodes.len() {
+                let (a, b) = (plain.shown.nodes[i].rect, u.shown.nodes[i].rect)
+                // Text is a little wider or narrower, and heights are whole pixels that add up.
+                assert (b.x - scaled(a.x, scale)).abs() <= scaled(4, scale) && (b.y - scaled(a.y, scale)).abs() <= scaled(6, scale)
+                assert (b.h - scaled(a.h, scale)).abs() <= scaled(6, scale)
+            }
+            let .Some(r) = u.rect_of("slider") else { assert false; return }
+            let mid = r.y + r.h / 2
+            assert act_out(mut u, mut s, ["${r.x},$mid", "${r.x + r.w - 1},$mid"]) == [.Slid { to: 0 }, .Slid { to: 100 }]
+            let .Some(r) = u.rect_of("list") else { assert false; return }
+            let high = row_height(u.face)
+            for k in [0i64, 2] {
+                assert act_out(mut u, mut s, ["${r.x + r.w / 3},${r.y + u.face.px(EDGE) + k * high + high / 2}"]) == [.Chose { at: k.to_u64() }]
+            }
+            assert bar_of(u, find_node(u, .Some("list")) ?? 0) is .Some(bar) && bar.w == u.face.px(4)
+            // The keyboard, by finger.
+            tap_node(mut u, mut s, "input")
+            assert u.board.open && strike(mut u, mut s, ["h", "i", "Done"]) && !u.board.open && s.text.contains("hi")
+        }
+    }
+}
+
+test "scale: zooming keeps the text, the focus and about the same rows; back is back to the pixel" {
+    provide { std.sys.SystemFs } {
+        let s = Form {}
+        let u = scaled_form(100, s)?
+        let _ = act_out(mut u, mut s, ["tab", "tab", "wheel:100,120,-2"])
+        let clean = u.surface.px.clone()
+        let i = find_node(u, .Some("list")) ?? 0
+        let (focus, top) = (u.focus.clone(), scroll_of(u, i) / row_height(u.face))
+        assert top > 0
+        assert u.event(.Zoom { steps: 2 }) == .None && u.scale() == 150
+        assert show_form(mut u, s) == Damage.of(u.surface.bounds())
+        assert u.surface.scale == 150 && u.surface.px != clean && u.focus == focus
+        assert (scroll_of(u, i) / row_height(u.face) - top).abs() <= 1
+        // Nothing more to do once it is there.
+        assert show_form(mut u, s).is_empty()
+        let _ = u.event(.Zoom { steps: 0 })
+        let _ = show_form(mut u, s)
+        assert u.scale() == 100 && u.surface.px == clean
+        // 0 goes back to what the program asked for.
+        u.set_scale(200)
+        let _ = u.event(.Zoom { steps: -9 })
+        assert u.scale() == 75
+        let _ = u.event(.Zoom { steps: 0 })
+        assert u.scale() == 200
+    }
+}
+
+test "scale: a press under way when it changes does nothing" {
+    provide { std.sys.SystemFs } {
+        let s = Form { more: true }
+        let u = scaled_form(100, s)?
+        let .Some(r) = u.rect_of("go") else { assert false; return }
+        let _ = u.event(.Down { x: r.x + 5, y: r.y + 5 })
+        let _ = u.event(.Zoom { steps: 1 })
+        let _ = show_form(mut u, s)
+        let .Some(r) = u.rect_of("go") else { assert false; return }
+        assert u.event(.Up { x: r.x + 5, y: r.y + 5 }) == .None
+    }
+}
+
+priv fn sizes(first: TextSize, mut v: View<Said>) {
+    v.col("r", Box { pad: 12, gap: 6 }) { mut v =>
+        v.label("a", "Title or not", first)
+        v.text("b", "Body text, over as many lines as it needs")
+        v.text("c", "And a small remark below it that also takes two lines", .Small)
+    }
+}
+
+test "text sizes: another size alone is a change, and lines are as high as their font" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(220, 140, inter()?)
+        show_bare(mut u, { mut v => sizes(.Title, mut v) })
+        let (Option.Some(a), Option.Some(c)) = (u.rect_of("a"), u.rect_of("c")) else { assert false; return }
+        assert a.h == u.face.title.height() && a.w == u.face.title.width("Title or not") && c.h == 2 * u.face.small.height()
+        let v = View.new<Said>()
+        v.col("r", Box { pad: 12, gap: 6 }) { mut v => v.label("a", "x", .Small) }
+        let _ = u.show(move v)
+        let was = u.surface.px.clone()
+        // The same letter in the same place, if the box were all that counts.
+        u.shown.nodes[1].size = .Title
+        let v = View.new<Said>()
+        v.col("r", Box { pad: 12, gap: 6 }) { mut v => v.label("a", "x", .Small) }
+        assert !u.show(move v).is_empty() && u.surface.px == was
+    }
+}
+
+test "scale: a mouse and two fingers on a touchpad go further, without losing parts of a pixel" {
+    let s = Seat.new(1001, 1001)
+    s.scale = 125
+    let d = device(.None)
+    for _ in 0..8 { let _ = play(mut d, mut s, [(2, 0, 1), (2, 1, -1), (0, 0, 0)]) }
+    assert (s.x, s.y) == (510, 490)
+    let far: Vec<i64> = []
+    for scale in [100i64, 200] {
+        let s = Seat.new(1001, 1001)
+        s.scale = scale
+        let d = pad()
+        let sum: i64 = 0
+        let _ = at_ms(mut d, mut s, 0, [(3, 0x2f, 0), (3, 0x39, 1), (3, 0x36, 100), (3, 0x2f, 1), (3, 0x39, 2), (3, 0x36, 100)])
+        for i in 1i32..12 {
+            for e in at_ms(mut d, mut s, i.to_i64() * 10, [(3, 0x2f, 0), (3, 0x36, 100 + i * 7), (3, 0x2f, 1), (3, 0x36, 100 + i * 7)]) {
+                if e is .Scroll { by, .. } { sum += by }
+            }
+        }
+        far.push(sum)
+    }
+    assert far[0] > 0 && far[1] == 2 * far[0]
+}
+
+test "ctrl with plus, minus and 0 zooms, and types nothing" {
+    let d = device(.None)
+    let s = Seat.new(100, 100)
+    let out = play(mut d, mut s, [(1, 29, 1), (1, 13, 1), (1, 12, 1), (1, 78, 1), (1, 74, 1), (1, 11, 1), (1, 30, 1), (0, 0, 0)])
+    assert out == [Event.Zoom { steps: 1 }, .Zoom { steps: -1 }, .Zoom { steps: 1 }, .Zoom { steps: -1 }, .Zoom { steps: 0 }].to_vec()
+    assert play(mut d, mut s, [(1, 56, 1), (1, 13, 1), (0, 0, 0)]).is_empty()
+    assert events_of("zoom:-2") == .Some([Event.Zoom { steps: -2 }]) && events_of("zoom:x") == .None && events_of("zoom") == .None
+}
+
+test "a larger cursor is the same picture in larger dots, and leaves no trace either" {
+    for (scale, n) in [(100i64, 1u64), (125, 1), (150, 2), (200, 2), (300, 3)] {
+        let s = Surface.new(80, 80)
+        for i in 0..s.px.len() { s.px[i] = i.to_u32() * 77 + 0x01000000 }
+        s.scale = scale
+        let clean = s.px.clone()
+        let plain = Surface.new(80, 80)
+        plain.px = clean.clone()
+        let _ = plain.stamp(4, 4)
+        let u = s.stamp(4, 4)
+        for y in 0..19 * n { for x in 0..12 * n {
+            let (small, large) = (plain.px[(4 + y / n) * 80 + 4 + x / n], s.px[(4 + y) * 80 + 4 + x])
+            assert if small >= 0x01000000 { large == clean[(4 + y) * 80 + 4 + x] } else { large == small }
+        } }
+        s.unstamp(move u)
+        assert s.px == clean
+        let u = s.stamp(70, 75)
+        s.unstamp(move u)
+        assert s.px == clean
+    }
+}

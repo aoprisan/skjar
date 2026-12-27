@@ -8,6 +8,8 @@ pub struct FbShape {
     pub w: u64, pub h: u64, pub stride: u64, pub rgb565: bool
     /// Bytes to map, and where in them the first visible pixel is.
     pub bytes: u64, pub skip: u64
+    /// What the display measures, if the driver knows.
+    pub mm_w: u32 = 0, pub mm_h: u32 = 0
 }
 
 /// Asks only; sets nothing.
@@ -42,7 +44,7 @@ pub fn FbShape.of(v: FbVar, f: FbFix) -> Option<FbShape> {
     let bytes = lead + f.smem_len.to_u64()
     if w == 0 || h == 0 || w > 32767 || h > 32767 || (x + w) * size > stride { return .None }
     if skip + (h - 1) * stride + w * size > bytes { return .None }
-    .Some(FbShape { w, h, stride, rgb565, bytes, skip })
+    .Some(FbShape { w, h, stride, rgb565, bytes, skip, mm_w: v.mm_w, mm_h: v.mm_h })
 }
 
 priv fn start_fb(fd: i32) -> Started needs { Kernel } fails { ScreenError } {
@@ -51,6 +53,6 @@ priv fn start_fb(fd: i32) -> Started needs { Kernel } fails { ScreenError } {
     let mode = ModeInfo { hdisplay: s.w.to_u16(), vdisplay: s.h.to_u16() }
     Started {
         even: Buffer { fb: 0, handle: 0, map: move map }, odd: Buffer { fb: 0, handle: 0, map: Scanout.nothing() }
-        at: Choice { output: 0, crtc: 0, mode }, direct: .Some(s)
+        at: Choice { output: 0, crtc: 0, mode, mm_w: s.mm_w, mm_h: s.mm_h }, direct: .Some(s)
     }
 }

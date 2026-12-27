@@ -34,13 +34,15 @@ pub fn ScreenError.message(e: ScreenError) -> str {
 pub struct Output {
     pub id: u32, pub kind: u32, pub kind_id: u32, pub connected: bool
     pub encoder: u32, pub encoders: Vec<u32>, pub modes: Vec<ModeInfo>
+    /// What the display says it measures, or 0. Some say only their proportions.
+    pub mm_w: u32 = 0, pub mm_h: u32 = 0
 }
 
 @derive(Eq, Show)
 pub struct Card { pub crtcs: Vec<u32>, pub encoders: Vec<GetEncoder>, pub outputs: Vec<Output> }
 
 @derive(Copy, Eq, Show)
-pub struct Choice { pub output: u32, pub crtc: u32, pub mode: ModeInfo }
+pub struct Choice { pub output: u32, pub crtc: u32, pub mode: ModeInfo, pub mm_w: u32 = 0, pub mm_h: u32 = 0 }
 
 /// The name the kernel uses in `/sys/class/drm`, such as `HDMI-A-1`.
 pub fn Output.name(o: Output) -> str {
@@ -61,13 +63,13 @@ pub fn Card.choose(c: Card) -> Option<Choice> {
         let mode = o.modes[0]
         for m in o.modes { if m.kind & DRM_MODE_PREFERRED != 0 { mode = m; break } }
         for e in c.encoders {
-            if e.id == o.encoder && e.crtc != 0 { return .Some(Choice { output: o.id, crtc: e.crtc, mode }) }
+            if e.id == o.encoder && e.crtc != 0 { return .Some(Choice { output: o.id, crtc: e.crtc, mode, mm_w: o.mm_w, mm_h: o.mm_h }) }
         }
         for e in c.encoders {
             if !o.encoders.contains(e.id) { continue }
             // Bit i stands for the i-th CRTC in the card's list; the mask has 32.
             for i in 0..std.num.min(c.crtcs.len(), 32) {
-                if (e.crtcs >> i.to_u32()) & 1 == 1 { return .Some(Choice { output: o.id, crtc: c.crtcs[i], mode }) }
+                if (e.crtcs >> i.to_u32()) & 1 == 1 { return .Some(Choice { output: o.id, crtc: c.crtcs[i], mode, mm_w: o.mm_w, mm_h: o.mm_h }) }
             }
         }
     }
@@ -126,7 +128,7 @@ priv fn scan_with(fd: i32, s: Scratch) -> Card needs { Kernel, std.Unsafe } fail
         fits(c.encoders, IDS)?
         fits(c.modes, MODES)?
         outputs.push(Output {
-            id, kind: c.kind, kind_id: c.kind_id, connected: c.connection == 1, encoder: c.encoder
+            id, kind: c.kind, kind_id: c.kind_id, connected: c.connection == 1, encoder: c.encoder, mm_w: c.mm_w, mm_h: c.mm_h
             encoders: s.take<u32>(0, c.encoders.to_u64())
             modes: s.take<ModeInfo>(MODES_AT, c.modes.to_u64())
         })
@@ -192,6 +194,11 @@ pub fn Display.turn(d: Display) -> Turn { d.turn }
 /// The size of the picture to draw, which on a turned panel isn't the panel's.
 pub fn Display.width(d: Display) -> u64 { d.turn.size(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64()).0.to_u64() }
 pub fn Display.height(d: Display) -> u64 { d.turn.size(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64()).1.to_u64() }
+
+/// How large things should be on this display, in percent.
+pub fn Display.scale(d: Display) -> i64 {
+    scale_for(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64(), d.at.mm_w.to_i64(), d.at.mm_h.to_i64())
+}
 
 priv fn Display.area(d: Display) -> IRect { IRect { x: 0, y: 0, w: d.width().to_i64(), h: d.height().to_i64() } }
 
