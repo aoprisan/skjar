@@ -1,0 +1,80 @@
+/// What was changed in one input, to take it back and do it again. Holds the changed parts only, and
+/// the text it knows last. Pure.
+namespace skjar
+
+/// `old` at byte `at` became `new`.
+@derive(Eq, Show)
+struct Change {
+    at: u64, old: str, new: str
+    /// Caret and anchor before, and the caret after.
+    was: (u64, u64), now: u64
+}
+
+@derive(Eq, Show)
+struct Past { text: str, undo: Vec<Change> = [], redo: Vec<Change> = [] }
+
+/// What kind of edit goes on until the caret moves otherwise. All of it is taken back at once.
+@derive(Copy, Eq, Show) enum Run { None, Type, Back, Delete }
+
+/// At most this many changes, and bytes in them. The newest one stays, however large.
+priv const CHANGES: u64 = 500
+priv const BYTES: u64 = 1_000_000
+
+/// The shortest change from `a` to `b`, by whole characters.
+fn change_of(a: str, b: str, was: (u64, u64), now: u64) -> Change {
+    let least = std.num.min(a.len(), b.len())
+    let at: u64 = 0
+    while at < least && a.byte(at) == b.byte(at) { at += 1 }
+    // Up to `at` they are the same, but a character may begin before it and differ after.
+    while !a.is_char_boundary(at) || !b.is_char_boundary(at) { at -= 1 }
+    let same: u64 = 0
+    while same < least - at && a.byte(a.len() - 1 - same) == b.byte(b.len() - 1 - same) { same += 1 }
+    while !a.is_char_boundary(a.len() - same) || !b.is_char_boundary(b.len() - same) { same -= 1 }
+    Change { at, old: a[at..a.len() - same].clone(), new: b[at..b.len() - same].clone(), was, now }
+}
+
+priv fn put(text: str, at: u64, old: str, new: str) -> str { "${text[0..at]}$new${text[at + old.len()..text.len()]}" }
+
+/// The text is `text` now. With `joins` this belongs to the change before.
+fn Past.note(mut p: Past, text: str, was: (u64, u64), now: u64, joins: bool) {
+    if p.text == text { return }
+    let from = p.text.clone()
+    let began = was
+    if joins && p.redo.is_empty() && !p.undo.is_empty() {
+        let last = p.undo.pop() ?? change_of("", "", (0, 0), 0)
+        from = put(from, last.at, last.new, last.old)
+        began = last.was
+    }
+    p.text = text.clone()
+    p.redo = []
+    // Joined, they may cancel each other.
+    if from != p.text { p.undo.push(change_of(from, text, began, now)) }
+    let (count, size) = (0u64, 0u64)
+    while count < p.undo.len() {
+        let c = p.undo.len() - 1 - count
+        size += p.undo[c].old.len() + p.undo[c].new.len()
+        if count == CHANGES || (count > 0 && size > BYTES) { break }
+        count += 1
+    }
+    if count < p.undo.len() { p.undo = p.undo.slice(p.undo.len() - count, p.undo.len()) }
+}
+
+/// Takes the last change back and returns caret and anchor.
+fn Past.back(mut p: Past) -> Option<(u64, u64)> {
+    let last: Option<Change> = try p.undo.pop()
+    let .Some(c) = last else { return .None }
+    p.text = put(p.text, c.at, c.new, c.old)
+    let was = c.was
+    p.redo.push(move c)
+    .Some(was)
+}
+
+/// Does the change taken back last again.
+fn Past.again(mut p: Past) -> Option<(u64, u64)> {
+    let last: Option<Change> = try p.redo.pop()
+    let .Some(c) = last else { return .None }
+    p.text = put(p.text, c.at, c.old, c.new)
+    let now = c.now
+    p.undo.push(move c)
+    .Some((now, now))
+}

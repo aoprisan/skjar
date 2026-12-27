@@ -42,13 +42,13 @@ namespace skjar
     Key { key: Key }
     /// The same with Shift: in an input it moves only one end of what is selected.
     Select { key: Key }
-    /// Ctrl with A, X, C or V.
+    /// Ctrl with A, X, C, V, Z or Y.
     Edit { edit: Edit }
 }
 
 @derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, WordLeft, WordRight, Top, Bottom }
 
-@derive(Copy, Eq, Show) pub enum Edit { All, Cut, Copy, Paste }
+@derive(Copy, Eq, Show) pub enum Edit { All, Cut, Copy, Paste, Undo, Redo }
 
 @derive(Copy, Eq, Show) pub struct Theme {
     pub bg: u32 = 0x14171f, pub text: u32 = 0xe6e9f0, pub accent: u32 = 0x4c8dff
@@ -100,6 +100,10 @@ pub struct Ui<Msg> {
     priv selecting: bool, priv on_word: bool
     /// What was cut or copied last. A program may read it, or put its own text here.
     pub clip: str
+    /// What was changed in each input, by key. Only while the program shows what it knows.
+    priv pasts: Map<str, Past>
+    /// The edits since the last `show`, and the kind of the last one.
+    priv edited: Option<Edited>, priv run: Run
     /// The input's text, caret and anchor before the first edit since the last `show`.
     priv before: Option<(str, u64, u64)>
     /// Damage from events, painted by the next `show`.
@@ -120,6 +124,9 @@ pub struct Ui<Msg> {
 
 /// A dialog, and where focus and caret were before it opened.
 priv struct Layer { key: str, focus: Option<str>, caret: u64 }
+
+/// Edits of the input `key` that aren't in its past yet: what the program shows then counts.
+priv struct Edited { key: str, was: (u64, u64), now: u64, joins: bool }
 
 /// When a notice goes, and whether it is gone.
 @derive(Copy) priv struct Note { until: Option<u64> = .None, over: bool = false }
@@ -144,7 +151,7 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move fonts: Fonts) -> Ui<Msg> {
         surface: move surface, theme: Theme {}, fonts: move fonts, face: move face, wanted: 100, given: 100, on_screen_keys: true, board: Board {}, finger: false, touched: false, down: false
         shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
-        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, seek: false, column: .None, slid: 0, selecting: false, on_word: false, clip: "", before: .None, stale: move stale, glides: Map.new()
+        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, pasts: Map.new(), edited: .None, run: .None, seek: false, column: .None, slid: 0, selecting: false, on_word: false, clip: "", before: .None, stale: move stale, glides: Map.new()
         dropped: .None, mark: -1, opened: false, marked: false, layers: [], notes: Map.new(), outside: false
     }
 }
@@ -377,6 +384,7 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
         if !old.contains(u.shown.nodes[i].key) { continue }
         damage.add(u.shown.nodes[i].seen)
         let _ = u.rolls.remove(u.shown.nodes[i].key)
+        let _ = u.pasts.remove(u.shown.nodes[i].key)
     }
     damage = damage.clip(area)
     u.shown = move v
@@ -388,6 +396,7 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     damage = damage.clip(area)
     // The program may have shown another text than the one last edited.
     let before = std.mem.replace(mut u.before, .None)
+    u.note_edits()
     if find_node(u, u.focus) is .Some(i) {
         let n = u.shown.nodes[i].text.len()
         // An edit the program refused leaves the caret where it was.
@@ -604,7 +613,7 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Char { c, again } => {
             if u.dropped.is_some() { return if c == 32 && !again { u.choose(u.mark) } else { .None } }
             let .Some(i) = find_node(u, u.focus) else { return .None }
-            if u.shown.nodes[i].edits() { u.reveal(i); return u.insert(i, typed(c)) }
+            if u.shown.nodes[i].edits() { u.reveal(i); return u.insert(i, typed(c), .Type) }
             if c == 32 && !again { u.use_it(i) } else { .None }
         }
         .Key { key } => {
@@ -969,7 +978,7 @@ priv fn Ui.strike<Msg: std.Clone>(mut u: Ui<Msg>, which: u64) -> Option<Msg> {
         .Type { c } => {
             if u.board.page == 0 && u.board.shift == .Once && c > 64 { u.board.shift = .Off; u.stale.add(r) }
             u.reveal(i)
-            return u.insert(i, typed(c))
+            return u.insert(i, typed(c), .Type)
         }
         .Back => return u.board_key(.Backspace)
         .Go { key } => return u.board_key(key)
@@ -1235,7 +1244,7 @@ priv fn Ui.follow<Msg>(mut u: Ui<Msg>) -> bool {
     std.mem.replace(mut u.slid, to) != to
 }
 
-fn Ui.put_caret<Msg>(mut u: Ui<Msg>, at: u64) { u.caret = at; u.anchor = at; u.seek = true; u.column = .None }
+fn Ui.put_caret<Msg>(mut u: Ui<Msg>, at: u64) { u.caret = at; u.anchor = at; u.seek = true; u.column = .None; u.run = .None }
 
 /// The selected bytes of the focused input. Both ends are the caret if there are none.
 fn Ui.selected<Msg>(u: Ui<Msg>) -> (u64, u64) { (std.num.min(u.anchor, u.caret), std.num.max(u.anchor, u.caret)) }
@@ -1288,6 +1297,7 @@ priv fn Ui.stretch<Msg>(mut u: Ui<Msg>, x: i64, y: i64) {
     u.on_word = false
     let to = u.caret_at(i, x, y)
     u.column = .None
+    u.run = .None
     u.seek = true
     if to != u.caret { u.caret = to; u.touch(i) }
 }
@@ -1330,7 +1340,9 @@ priv fn Ui.turn_page<Msg>(mut u: Ui<Msg>, to: u64) {
 priv fn Ui.edit<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, edit: Edit) -> Option<Msg> {
     let (a, b) = u.selected()
     match edit {
-        .All => { u.anchor = 0; u.caret = u.shown.nodes[i].text.len(); u.touch(i); .None }
+        .Undo => u.go_back(i, false)
+        .Redo => u.go_back(i, true)
+        .All => { u.run = .None; u.anchor = 0; u.caret = u.shown.nodes[i].text.len(); u.touch(i); .None }
         .Paste => {
             if u.clip.is_empty() { return .None }
             // An input is one line. A break in an area is a line feed alone.
@@ -1409,24 +1421,81 @@ priv fn typed(c: u32) -> str {
 }
 
 /// Puts `new` in place of what is selected, or where the caret is.
-priv fn Ui.insert<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, new: str) -> Option<Msg> {
+priv fn Ui.insert<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, new: str, run: Run = .None) -> Option<Msg> {
     let (a, b) = u.selected()
-    u.replace(i, a, b, new)
+    u.replace(i, a, b, new, run)
 }
 
 /// Puts `new` in place of the bytes `a..b` and the caret after it.
-priv fn Ui.replace<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, a: u64, b: u64, new: str) -> Option<Msg> {
+priv fn Ui.replace<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, a: u64, b: u64, new: str, run: Run = .None) -> Option<Msg> {
     if a == b && new.is_empty() { return .None }
     let old = u.shown.nodes[i].text.clone()
+    let had = (u.caret, u.anchor)
     let text = "${old[0..a]}$new${old[b..old.len()]}"
     if u.before.is_none() { u.before = .Some((old.clone(), u.caret, u.anchor)) }
     // Back to the same text is no edit that a program could refuse.
     if u.before is .Some(was) && was.0 == text { u.before = .None }
+    // A word that begins is a change of its own.
+    let begins = run == .Type && a > 0 && class_of(old.byte(a - 1)) % 3 == 0 && new != " "
+    let joins = run != .None && run == u.run && !begins
     u.put_caret(a + new.len())
+    u.run = run
+    // What a password was is nobody's business, not even here.
+    if !u.shown.nodes[i].on {
+        let key = u.shown.nodes[i].key.clone()
+        u.edited = match std.mem.replace(mut u.edited, .None) {
+            .Some(e) if e.key == key => .Some(Edited { key, was: e.was, now: u.caret, joins: joins && e.joins })
+            _ => {
+                if !u.knows(i, old) { u.pasts.insert(key.clone(), Past { text: old.clone() }) }
+                .Some(Edited { key, was: had, now: u.caret, joins })
+            }
+        }
+    }
+    u.set_text(i, move text)
+}
+
+/// Shows an input's new text at once, and tells the program.
+priv fn Ui.set_text<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, move text: str) -> Option<Msg> {
     u.shown.nodes[i].text = text.clone()
     if u.shown.nodes[i].kind == .Area { u.shown.nodes[i].wrap(u.face) }
     u.touch(i)
     match u.shown.nodes[i].act { .Edit { make } => .Some(make(move text)), _ => .None }
+}
+
+/// The past of an input fits to its text. If not, the program has put something else there.
+priv fn Ui.knows<Msg>(u: Ui<Msg>, i: u64, text: str) -> bool {
+    match u.pasts.lookup(u.shown.nodes[i].key) { .Some(p) => p.text == text, .None => false }
+}
+
+/// Adds the edits to the input's past. What it shows now is what became of them: a program may
+/// have refused them, or made something else of them.
+priv fn Ui.note_edits<Msg>(mut u: Ui<Msg>) {
+    let .Some(e) = std.mem.replace(mut u.edited, .None) else { return }
+    let .Some(i) = find_node(u, .Some(e.key.clone())) else { return }
+    let .Some(p) = u.pasts.remove(e.key) else { return }
+    if u.shown.nodes[i].on { return }
+    let past = move p
+    past.note(u.shown.nodes[i].text, e.was, e.now, e.joins)
+    u.pasts.insert(e.key.clone(), move past)
+}
+
+/// Undo, or redo.
+priv fn Ui.go_back<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, again: bool) -> Option<Msg> {
+    u.note_edits()
+    u.run = .None
+    let old = u.shown.nodes[i].text.clone()
+    if u.shown.nodes[i].on || !u.knows(i, old) { return .None }
+    let .Some(p) = u.pasts.remove(u.shown.nodes[i].key) else { return .None }
+    let past = move p
+    let to = if again { past.again() } else { past.back() }
+    let text = past.text.clone()
+    u.pasts.insert(u.shown.nodes[i].key.clone(), move past)
+    let .Some((caret, anchor)) = to else { return .None }
+    if u.before.is_none() { u.before = .Some((old, u.caret, u.anchor)) }
+    if u.before is .Some(was) && was.0 == text { u.before = .None }
+    u.put_caret(caret)
+    u.anchor = anchor
+    u.set_text(i, move text)
 }
 
 priv fn Ui.input_key<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
@@ -1434,7 +1503,7 @@ priv fn Ui.input_key<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, key: Key) -> Option
     if key != .Backspace && key != .Delete { u.move_caret(i, key, false); return .None }
     if a != b { return u.replace(i, a, b, "") }
     let (before, after) = u.beside(i)
-    if key == .Backspace { u.replace(i, before, a, "") } else { u.replace(i, a, after, "") }
+    if key == .Backspace { u.replace(i, before, a, "", .Back) } else { u.replace(i, a, after, "", .Delete) }
 }
 
 /// The caret's place one character to the left, and to the right.
@@ -1494,6 +1563,7 @@ priv fn Ui.move_caret<Msg>(mut u: Ui<Msg>, i: u64, key: Key, stretch: bool) {
         _ => return
     }
     u.column = column
+    u.run = .None
     u.seek = true
     if to == u.caret && !leaves { return }
     u.caret = to

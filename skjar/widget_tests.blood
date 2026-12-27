@@ -281,7 +281,7 @@ test "after any events, partial repaints equal one full repaint" {
                     let x = t.uint_span(0, 260).to_i64()
                     let y = t.uint_span(0, 380).to_i64()
                     let e: Event = match t.uint_span(0, 18) {
-                        15 => .Edit { edit: EDIT[t.uint_span(0, 3)] }
+                        15 => .Edit { edit: EDIT[t.uint_span(0, 5)] }
                         16 => .Select { key: GO[t.uint_span(0, 9)] }
                         17 => .Key { key: GO[t.uint_span(0, 9)] }
                         18 => .Twice
@@ -360,7 +360,7 @@ test "goldens" {
         if !golden("letters", ["tap:60,85", "hold:48,216"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.text("t", "Știință, învățământ, brânză; Ærø, Łódź, žluťoučký"); v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("letters") }
         if !golden("password", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.password("a", .Fill, "secret", { move to => .Wrote { to: move to } }); v.password("b", .Fill, "", { move to => .Wrote { to: move to } }, "Password") } })? { bad.push("password") }
         if !golden("selection", ["double:60,35"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 220, 80)? { bad.push("selection") }
-        if !golden("edits", ["hold:80,35", "slide:80,35", "tap:120,256"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("edits") }
+        if !golden("edits", ["hold:80,35", "slide:80,35", "tap:60,256"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("edits") }
         if !golden("area", ["tab", "top", "select:down", "select:down"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Some lines are long, and so they wrap.\nOthers aren't.\n\nToo many scroll.", { move to => .Wrote { to: move to } }) } })? { bad.push("area") }
         if !golden("area-keys", ["tap:60,40"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Dear all,\n\nthis is fine.", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("area-keys") }
         assert bad == Vec<str>.new()

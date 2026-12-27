@@ -1,6 +1,6 @@
 namespace skjar
 
-const EDIT: [Edit; 4] = [.All, .Cut, .Copy, .Paste]
+const EDIT: [Edit; 6] = [.All, .Cut, .Copy, .Paste, .Undo, .Redo]
 const GO: [Key; 10] = [.Left, .Right, .Home, .End, .WordLeft, .WordRight, .Up, .Down, .Top, .Bottom]
 
 /// The form with this text in its input, the focus there and the caret at the end.

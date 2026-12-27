@@ -280,7 +280,7 @@ Headless: the random test plays all of these, too, and parts repaint exactly as 
 Limits:
 
 - The clipboard is the program's own, and gone when it ends.
-- No undo.
+- No undo. Phase 16 adds it.
 - While the mouse button is down beyond an end of the box, text moves on only when the mouse does.
 - The keys to edit come only by resting on the input: the other pages have no key for them.
 - A press with a mouse on an input no longer scrolls the page around it. A finger's does.
@@ -302,7 +302,23 @@ Limits:
 - Every change wraps the whole text again, and sends all of it. Typing 2000 letters one by one took 0.8 ms each headless, drawing included; much longer texts weren't tried.
 - Enter doesn't repeat while it is held.
 - A tab can't be typed, and a pasted one becomes a space.
-- No undo.
+- No undo. Phase 16 adds it.
+
+## Phase 16: undo and redo. Done headless and in QEMU, not yet on hardware
+
+- Ctrl-Z takes the last edit back, and Ctrl-Y or Ctrl-Shift-Z does it again, in inputs and text boxes. The on-screen keyboard has Undo and Redo among its keys to edit.
+- A word typed, or everything deleted in one go, counts as one edit. So does each new line, cut and paste. Moving the caret ends one.
+- Undo also brings back what was selected.
+- Each input has its own past, as the changed parts only: at most 500 edits, or about 1 MB. It is gone when the input leaves the tree.
+- What counts is what the program shows after an edit. If it refuses an edit, there is nothing to undo; if it changes the text further, that is undone along with the edit.
+- `skjar/undo.blood` has the past, without knowing about `Ui`.
+
+Headless: after any edits, undoing all gives the first text, and redoing all the last one. In QEMU 8.2, `writing` does it by keyboard and `typing` by finger.
+
+Limits:
+
+- Text that a program changes by itself, such as by Clear in `notes`, ends the past: that can't be undone.
+- A password has no undo, so that no old one stays in memory for it.
 
 ## Known limits today
 

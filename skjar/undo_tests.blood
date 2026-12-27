@@ -1,0 +1,143 @@
+namespace skjar
+
+/// Every text there was, by undoing until nothing is left.
+priv fn all_back(mut u: Ui<Said>, mut s: Form) -> Vec<str> {
+    let out: Vec<str> = []
+    while !act_out(mut u, mut s, ["undo"]).is_empty() { out.push(s.text.clone()) }
+    out
+}
+
+test "undo: by words, by whole runs of deleting, and by single pastes; redo goes the same way" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = writer("")?
+        for w in ["type:one two  three", "backspace", "backspace", "enter", "type:x", "left", "type:y"] { let _ = act_out(mut u, mut s, [w.clone()]) }
+        assert s.text == "one two  thr\nyx"
+        // `type` is one frame for all its letters, so type them one by one, too.
+        let was = all_back(mut u, mut s)
+        assert was == ["one two  thr\nx", "one two  thr\n", "one two  thr", "one two  three", ""].to_vec()
+        for _ in 0..9 { let _ = act_out(mut u, mut s, ["redo"]) }
+        assert s.text == "one two  thr\nyx" && u.caret == 14
+        s.text = ""
+        let _ = show_form(mut u, s)
+        for c in "one two  three".chars() { let _ = act_out(mut u, mut s, ["type:${typed(c)}"]) }
+        let was = all_back(mut u, mut s)
+        assert was == ["one two  ", "one ", ""].to_vec()
+    }
+}
+
+test "undo: what was selected is selected again, and an edit ends redoing" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = editor("one two")?
+        let _ = act_out(mut u, mut s, ["select:wordleft", "type:X"])
+        let _ = act_out(mut u, mut s, ["type:Y", "undo"])
+        assert s.text == "one two" && u.selected() == (4, 7) && u.caret == 4
+        let _ = act_out(mut u, mut s, ["redo"])
+        assert s.text == "one XY" && u.selected() == (6, 6)
+        let _ = act_out(mut u, mut s, ["undo", "cut"])
+        assert act_out(mut u, mut s, ["redo"]).is_empty() && s.text == "one "
+        let _ = act_out(mut u, mut s, ["paste", "paste", "undo", "undo", "undo"])
+        assert s.text == "one two" && act_out(mut u, mut s, ["undo"]).is_empty()
+    }
+}
+
+test "undo: several events in one frame, a move between edits, and the focus elsewhere" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = editor("abc")?
+        for w in ["type:x", "undo", "type:y"] { for e in events_of(w) ?? [] { if u.event(e) is .Some(m) { apply(mut s, m) } } }
+        let _ = show_form(mut u, s)
+        assert s.text == "abcy"
+        let _ = act_out(mut u, mut s, ["left", "right", "type:z", "undo"])
+        assert s.text == "abcy"
+        // Typed, then gone before a frame: it is noted all the same.
+        for w in ["type:w", "tab"] { for e in events_of(w) ?? [] { if u.event(e) is .Some(m) { apply(mut s, m) } } }
+        let _ = show_form(mut u, s)
+        assert s.text == "abcyw" && act_out(mut u, mut s, ["undo"]).is_empty()
+        let _ = act_out(mut u, mut s, ["backtab", "undo", "undo"])
+        assert s.text == "abc"
+    }
+}
+
+test "undo: what a program refuses isn't noted, what it changes is, and another text begins anew" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = editor("abc")?
+        let _ = act_out(mut u, mut s, ["type:d"])
+        assert u.event(.Char { c: 120, again: false }).is_some()
+        let _ = show_form(mut u, s)
+        assert s.text == "abcd" && act_out(mut u, mut s, ["undo"]) == [.Wrote { to: "abc" }]
+        // It shows capitals.
+        assert u.event(.Char { c: 120, again: false }).is_some()
+        s.text = "abcX"
+        let _ = show_form(mut u, s)
+        assert act_out(mut u, mut s, ["undo"]) == [.Wrote { to: "abc" }]
+        assert act_out(mut u, mut s, ["redo"]) == [.Wrote { to: "abcX" }]
+        // By itself it shows something else.
+        s.text = "other"
+        let _ = show_form(mut u, s)
+        assert act_out(mut u, mut s, ["undo", "redo"]).is_empty()
+        let _ = act_out(mut u, mut s, ["end", "type:!", "undo", "undo"])
+        assert s.text == "other"
+    }
+}
+
+test "undo: a password has none, and the keyboard has keys for it" {
+    provide { std.sys.SystemFs } {
+        let (u, s) = editor("abc")?
+        s.secret = true
+        let _ = show_form(mut u, s)
+        assert act_out(mut u, mut s, ["type:d", "undo"]) == [.Wrote { to: "abcd" }] && u.pasts.is_empty()
+        s.secret = false
+        let _ = show_form(mut u, s)
+        let _ = act_out(mut u, mut s, ["type:e"])
+        let p = gap(u, 1)
+        feel(mut u, mut s, [.Finger, .Down { x: p.0, y: p.1 }, .Held { ms: 400 }, .Up { x: p.0, y: p.1 }])
+        assert strike(mut u, mut s, ["Undo"]) && s.text == "abcd"
+        assert strike(mut u, mut s, ["Redo"]) && s.text == "abcde"
+    }
+}
+
+test "undo: any edits, all taken back give the first text, and all redone the last" {
+    provide { std.sys.SystemFs } {
+        verify.property(seed: 31, trials: 80) { mut t =>
+            let first = "Știință, and\nmore ăâ"
+            let (u, s) = writer(first) catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
+            for _ in 0..t.uint_span(1, 40) {
+                let w = ["type:ș", "type:ț", "type: ", "type:ab c", "enter", "backspace", "delete", "left", "up", "select:left", "select:down", "all", "cut", "copy", "paste", "undo", "redo"][t.uint_span(0, 16)]
+                let _ = act_out(mut u, mut s, [w.clone()])
+            }
+            let last = s.text.clone()
+            // Whatever could be redone is no part of it.
+            let steps = all_back(mut u, mut s).len()
+            if s.text != first { return false }
+            for _ in 0..steps { let _ = act_out(mut u, mut s, ["redo"]) }
+            s.text == last
+        }
+        // The same for texts a program makes up.
+        verify.property(seed: 32, trials: 300) { mut t =>
+            let p = Past { text: "" }
+            let all: Vec<str> = [""]
+            for _ in 0..8 {
+                let text = ""
+                for _ in 0..t.uint_span(0, 6) { text.push(["a", "b", "ă", "â", "ș"][t.uint_span(0, 4)]) }
+                if text != all[all.len() - 1] { all.push(text.clone()) }
+                p.note(text, (0, 0), 0, false)
+            }
+            let k = all.len()
+            while k > 1 {
+                k -= 1
+                if p.text != all[k] || p.back().is_none() { return false }
+            }
+            p.text == "" && p.back().is_none()
+        }
+    }
+}
+
+test "undo: ctrl-z, ctrl-y and ctrl-shift-z; old changes are forgotten, the newest never" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert play(mut d, mut s, [(1, 29, 1), (1, 44, 1), (1, 21, 1), (1, 42, 1), (1, 44, 1)]) == [Event.Edit { edit: .Undo }, .Edit { edit: .Redo }, .Edit { edit: .Redo }]
+    let p = Past { text: "" }
+    for i in 0u64..600 { p.note("$i", (0, 0), 0, false) }
+    assert p.undo.len() == 500
+    p.note("x".repeat(3_000_000), (0, 0), 0, false)
+    assert p.undo.len() == 1 && p.back().is_some() && p.text == "599"
+}

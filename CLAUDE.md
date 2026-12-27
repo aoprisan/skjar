@@ -29,6 +29,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, load the fonts, spell events for headless runs |
 | `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on, and what holding one offers. Pure |
+| `skjar/undo.blood` | What was changed in one input, to take it back and do it again. Pure |
 | `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, pop-ups, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
@@ -71,3 +72,4 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 27. `Event.Twice` comes before the second `Down` of a double click, never before a finger's. A press that selects doesn't scroll, and its `Up` presses nothing.
 28. **`Node.lines` belongs to `Node.text`** and the width of an area: whatever changes either calls `wrap`. A caret where a long word breaks is in the later line, and `line_end` keeps out of it.
 29. An area scrolls to its caret only when that moves (`Ui.seek`) or the area changes size. Otherwise the wheel couldn't leave it.
+30. **An edit is noted by the `show` after it** (`note_edits`), from the text the program shows then. All edits go through `Ui.replace`; a caret moved by anything else sets `run` to `.None`.
