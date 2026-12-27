@@ -609,7 +609,7 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         }
         .Tab => { u.dropped = .None; u.step_focus(true); .None }
         .BackTab => { u.dropped = .None; u.step_focus(false); .None }
-        .Activate => if u.dropped.is_some() { u.choose(u.mark) } else if find_node(u, u.focus) is .Some(i) { if u.shown.nodes[i].kind == .Area { u.new_line(i) } else { u.use_it(i) } } else { .None }
+        .Activate => if u.dropped.is_some() { u.choose(u.mark) } else if find_node(u, u.focus) is .Some(i) { if u.shown.nodes[i].kind == .Area { u.new_line(i) } else if u.shown.nodes[i].kind == .Input { u.shown.nodes[i].enter.clone() } else { u.use_it(i) } } else { .None }
         .Char { c, again } => {
             if u.dropped.is_some() { return if c == 32 && !again { u.choose(u.mark) } else { .None } }
             let .Some(i) = find_node(u, u.focus) else { return .None }

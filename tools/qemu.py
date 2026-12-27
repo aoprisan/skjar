@@ -20,6 +20,8 @@ W, H = 1280, 800
 OUT = os.path.abspath("out/qemu")
 # The headless apps write to one fixed name.
 HEADLESS = threading.Lock()
+# Where `notes` keeps its files, here and in the guest: a dialog shows the path.
+NOTES = f"{OUT}/notes-files"
 APPS = ["counter", "outputs", "widgets", "notes", "hwtest"]
 MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch"]
 # Where the counter has them at 1280x800.
@@ -57,7 +59,7 @@ SCRIPTS = {
     "ui": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "brief": "counter --screen /dev/dri/card0 /dev/tty 1 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
-    "page": "notes --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "page": f"NOTES_LOG=1 notes --folder {NOTES} --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "hw": "hwtest --screen /dev/dri/card0 /dev/tty > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "right": "counter --screen /dev/dri/card0 /dev/tty 300 90 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "tilted": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
@@ -211,7 +213,12 @@ def read_ppm(path):
 def render(name, *events, app="counter", size=(W, H)):
     """What the app draws headless after these events."""
     with HEADLESS:
-        run(os.path.abspath(f"out/{app}"), *map(str, size), *events, capture_output=True)
+        more = []
+        if app == "notes":
+            # It saves for real, so each time from the start.
+            shutil.rmtree(NOTES, ignore_errors=True)
+            more = ["--folder", NOTES]
+        run(os.path.abspath(f"out/{app}"), *more, *map(str, size), *events, capture_output=True)
         os.replace(f"{app}.png", f"{OUT}/{name}.png")
     return read_png(f"{OUT}/{name}.png")
 
@@ -966,6 +973,80 @@ def writing(t):
     t.logs("and Ctrl-Y pastes it", f"wrote 17|hi|ok|{rows.replace('|17', '')}|.")
     t.sees("the screen agrees", frame("writing7"))
     t.g.press("esc")
+    done.append("escape")
+    t.sees("Escape asks whether to save", frame("writing8"))
+    # Don't.
+    t.g.press("tab")
+    t.g.press("ret")
+    t.ended(0)
+    t.back("after Escape")
+
+
+def filing(t):
+    """Notes in files: saved, opened, not lost by mistake, and not written over another program's work."""
+    size = SIZES[filing]
+    finger = fingers(t, size)
+    done = []
+
+    def frame(name):
+        return render(name, *done, app="notes", size=size)
+
+    def tap(*at):
+        finger(0, "begin", at)
+        finger(0, "end")
+        done.append(f"tap:{at[0]},{at[1]}")
+
+    def types(text):
+        t.g.type(text)
+        done.append(f"type:{text}")
+
+    def key(name, word):
+        t.g.press(name)
+        done.append(word)
+
+    def holds(what, text):
+        got = t.g.sh(f"cat {NOTES}/list.txt; echo .")
+        t.check(f"{what}: {got!r}", got.replace("\r", "") == f"{text}.\n")
+
+    page, new, load, save = (300, 200), (432, 46), (508, 46), (585, 46)
+    t.start("page")
+    tap(300, 150)
+    types("milk")
+    tap(*save)
+    t.sees("a new note asks for its name", frame("filing0"))
+    tap(320, 159)
+    types("list")
+    t.sees("the keyboard leaves the name in view", frame("filing1"))
+    key("ret", "enter")
+    t.logs("Enter saves it", "saved list.")
+    holds("the file is there", "milk")
+    t.sees("the page says so", frame("filing2"))
+    tap(*new)
+    tap(300, 150)
+    types("eggs")
+    tap(*load)
+    t.sees("another text would be lost: it asks", frame("filing3"))
+    # Don't save. Then the first of the list.
+    tap(400, 178)
+    t.sees("the notes there are", frame("filing4"))
+    tap(250, 120)
+    tap(398, 284)
+    t.logs("Open brings the note back", "opened list.")
+    t.sees("on the screen, too", frame("filing5"))
+    # What another program does isn't in the headless runs, so only files from here on.
+    t.g.sh(f"printf tea > {NOTES}/list.txt")
+    tap(300, 150)
+    t.g.type("x")
+    t.g.press("shift", "tab")
+    t.g.press("ret")
+    time.sleep(1)
+    holds("another program's change isn't written over", "tea")
+    t.g.press("tab")
+    t.g.press("ret")
+    t.logs("unless told to", "saved list.")
+    got = t.g.sh(f"cat {NOTES}/list.txt; echo .")
+    t.check(f"then it is: {got!r}", "x" in got and "milk" in got.replace("x", ""))
+    t.g.press("esc")
     t.ended(0)
     t.back("after Escape")
 
@@ -1289,12 +1370,12 @@ LANES = {
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
-    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
+    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], filing: ["virtio-multitouch-pci"], popups: ["virtio-multitouch-pci"],
     dense: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
-SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), popups: (640, 480)}
+SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), filing: (640, 360), popups: (640, 480)}
 
 
 def direct(vmlinuz, old=False, more="", size=(W, H)):
@@ -1340,7 +1421,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, popups, dense))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, popups, dense))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

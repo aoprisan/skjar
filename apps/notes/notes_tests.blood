@@ -1,0 +1,157 @@
+namespace notes
+
+/// Sends messages, with the jobs they cause. Returns whether the program is to end.
+priv fn send(mut s: State, folder: str, move msgs: Vec<Msg>) -> bool needs { std.sys.Fs } {
+    let over = false
+    for m in msgs {
+        let now: Option<Msg> = .Some(m.clone())
+        while now is .Some(m) {
+            let job = update(mut s, m)
+            if job == .Some(.Leave) { over = true }
+            now = match job { .Some(j) => perform(folder, j), .None => .None }
+        }
+    }
+    over
+}
+
+test "saving asks for a name once, makes the folder, and what was saved opens again" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.join("some/notes")?
+        let s = State {}
+        let _ = send(mut s, folder, [.Open])
+        assert s.ask == .Open && s.names.is_empty()
+        let _ = send(mut s, folder, [.Cancel, .Wrote { text: "ăâ\r\n\tb\n" }, .Save])
+        assert s.ask == .Name && s.is_unsaved()
+        for bad in ["", "  ", "a/b", "../x", ".x", "a\nb", "x".repeat(201)] {
+            let _ = send(mut s, folder, [.Named { name: bad.clone() }, .Name])
+            assert s.ask == .Name && s.why != ""
+        }
+        let _ = send(mut s, folder, [.Named { name: " My note " }, .Name])
+        assert s.ask == .None && s.name == "My note" && !s.is_unsaved()
+        assert std.sys.Fs.read_text("$folder/My note.txt")? == "ăâ\r\n\tb\n"
+        let _ = send(mut s, folder, [.Wrote { text: "c" }, .Save])
+        assert s.ask == .None && std.sys.Fs.read_text("$folder/My note.txt")? == "c"
+        std.sys.Fs.write("$folder/A.txt", std.bytes.of_str("first"))?
+        std.sys.Fs.write("$folder/other.md", std.bytes.of_str("not one"))?
+        std.sys.Fs.write("$folder/.hidden.txt", std.bytes.of_str("not one"))?
+        std.sys.Fs.make_dir_all("$folder/dir.txt")?
+        let _ = send(mut s, folder, [.Open])
+        assert s.names == ["A", "My note"].to_vec() && s.picked == .Some(1)
+        let count = s.count
+        let _ = send(mut s, folder, [.Pick { at: 0 }, .Load])
+        assert s.text == "first" && s.name == "A" && !s.is_unsaved() && s.ask == .None && s.count > count
+    }
+}
+
+test "a file that another program wrote is replaced only when told to" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.path()
+        let file = dir.join("a.txt")?
+        std.sys.Fs.write(file, std.bytes.of_str("theirs"))?
+        let s = State {}
+        let _ = send(mut s, folder, [.Wrote { text: "mine" }, .Save, .Named { name: "a" }, .Name])
+        assert s.ask == .Replace && std.sys.Fs.read_text(file)? == "theirs"
+        let _ = send(mut s, folder, [.Other, .Named { name: "b" }, .Name])
+        assert s.name == "b" && std.sys.Fs.read_text(file)? == "theirs"
+        // The same when it changes under its own name, but not when it is gone.
+        std.sys.Fs.write(dir.join("b.txt")?, std.bytes.of_str("changed"))?
+        let _ = send(mut s, folder, [.Wrote { text: "mine 2" }, .Save])
+        assert s.ask == .Replace && s.is_unsaved()
+        let _ = send(mut s, folder, [.Replace])
+        assert s.ask == .None && std.sys.Fs.read_text(dir.join("b.txt")?)? == "mine 2"
+        std.sys.Fs.remove(dir.join("b.txt")?)?
+        let _ = send(mut s, folder, [.Wrote { text: "mine 3" }, .Save])
+        assert s.ask == .None && std.sys.Fs.read_text(dir.join("b.txt")?)? == "mine 3"
+        // Through a link, the file it stands for is written, and the link stays.
+        std.sys.Fs.symlink("a.txt", dir.join("link.txt")?)?
+        let _ = send(mut s, folder, [.Open, .Pick { at: 2 }, .Load, .Wrote { text: "through" }, .Save])
+        assert s.name == "link" && std.sys.Fs.read_text(file)? == "through"
+        assert std.sys.Fs.read_link(dir.join("link.txt")?)? == "a.txt"
+    }
+}
+
+test "what can't be opened or saved says why, and the text stays" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.path()
+        std.sys.Fs.write(dir.join("large.txt")?, Vec.filled<u8>(LARGEST + 1, 65))?
+        std.sys.Fs.write(dir.join("raw.txt")?, [255u8, 254, 0])?
+        std.sys.Fs.symlink("nothing", dir.join("void.txt")?)?
+        let s = State {}
+        for (at, why) in [(0u64, "large"), (1, "UTF-8"), (2, "Can't open")] {
+            let _ = send(mut s, folder, [.Open, .Pick { at }, .Load])
+            assert s.ask == .Trouble && s.why.contains(why) && s.name == ""
+            let _ = send(mut s, folder, [.Cancel])
+        }
+        // A file is where the folder should be.
+        let _ = send(mut s, dir.join("raw.txt")?, [.Wrote { text: "x" }, .Leave, .Keep, .Named { name: "n" }])
+        assert !send(mut s, dir.join("raw.txt")?, [.Name])
+        assert s.ask == .Trouble && s.text == "x" && s.is_unsaved() && s.next == .Stay
+        let _ = send(mut s, folder, [.Cancel])
+        assert rescue(folder, "one") == .Some("$folder/Unsaved 1.txt") && rescue(folder, "two") == .Some("$folder/Unsaved 2.txt")
+        assert std.sys.Fs.read_text(dir.join("Unsaved 1.txt")?)? == "one"
+    }
+}
+
+test "leaving asks first when something isn't saved, and goes on after saving" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.path()
+        let s = State {}
+        assert send(mut s, folder, [.Leave])
+        assert !send(mut s, folder, [.Wrote { text: "x" }, .Leave]) && s.ask == .Lose
+        assert !send(mut s, folder, [.Cancel]) && s.text == "x"
+        // Giving up on the name is no yes to leaving, nor is saving later.
+        assert !send(mut s, folder, [.Leave, .Keep, .Cancel, .Save, .Named { name: "n" }, .Name]) && s.name == "n"
+        assert !send(mut s, folder, [.Wrote { text: "y" }, .Leave]) && send(mut s, folder, [.Keep])
+        assert std.sys.Fs.read_text(dir.join("n.txt")?)? == "y"
+        // "Don't save" and then no other note: nothing is lost yet.
+        let _ = send(mut s, folder, [.Wrote { text: "z" }, .Open, .Discard, .Cancel])
+        assert s.text == "z" && s.is_unsaved()
+        assert !send(mut s, folder, [.New, .Discard]) && s.text == "" && s.name == ""
+    }
+}
+
+test "whatever is tapped, text goes only after Don't save, and Saved means that the file holds it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        verify.property(seed: 41, trials: 60) { mut t =>
+            let dir = std.test.TempDir.new() catch { std.sys.IoError { .. } => return false }
+            defer std.test.TempDir.close_quiet(move dir)
+            let folder = dir.path()
+            let s = State {}
+            let given_up = false
+            for n in 0u64..60 {
+                // Only what the open dialog offers.
+                let may: Vec<Msg> = match s.ask {
+                    .None => [.Wrote { text: "text $n" }, .Wrote { text: "" }, .New, .Open, .Save, .Leave]
+                    .Name => [.Named { name: ["a", "b", "/"][t.uint_span(0, 2)].clone() }, .Name, .Cancel]
+                    .Replace => [.Other, .Replace, .Cancel]
+                    .Lose => [.Keep, .Discard, .Cancel]
+                    .Open => [.Pick { at: 0 }, .Pick { at: 1 }, .Load, .Cancel]
+                    .Trouble => [.Cancel]
+                }
+                let m = may[t.uint_span(0, may.len() - 1)].clone()
+                if m == .Discard { given_up = true } else if m != .Load && !(m is .Pick(_)) { given_up = false }
+                let (was, count, unsaved) = (s.text.clone(), s.count, s.is_unsaved())
+                let over = send(mut s, folder, [m.clone()])
+                if (over || s.count != count) && unsaved && !given_up && s.saved != was {
+                    // Then it was saved on the way.
+                    let kept = false
+                    for name in ["a", "b"] { let now: Option<str> = try std.sys.Fs.read_text("$folder/$name.txt"); if now == .Some(was.clone()) { kept = true } }
+                    if !kept { return false }
+                }
+                if s.name != "" {
+                    let now: Option<str> = try std.sys.Fs.read_text("$folder/${s.name}.txt")
+                    if now != .Some(s.saved.clone()) { return false }
+                }
+            }
+            true
+        }
+    }
+}

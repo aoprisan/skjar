@@ -42,6 +42,8 @@ pub struct Node<Msg> {
     /// Where each line of an area's text starts and ends, in bytes. `layout` finds them.
     pub lines: Vec<(u64, u64)>
     pub act: Act<Msg>
+    /// What Enter sends in an input.
+    pub enter: Option<Msg>
     pub rect: IRect
     /// The part of `rect` that the scroll areas around it leave in view.
     pub seen: IRect
@@ -59,7 +61,7 @@ pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
     Node {
-        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], lines: [], act: move act
+        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], lines: [], act: move act, enter: .None
         rect: IRect { x: 0, y: 0, w: 0, h: 0 }, seen: IRect { x: 0, y: 0, w: 0, h: 0 }
     }
 }
@@ -172,6 +174,13 @@ pub fn View.input<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(
     let n = node(.Input, key, Box { w }, text, .Edit { make })
     if hint != "" { n.items = [hint.clone()] }
     let _ = add(mut v, move n)
+}
+
+/// What Enter sends while the input declared last has the focus. Without this it does nothing there.
+pub fn View.on_enter<Msg>(mut v: View<Msg>, move msg: Msg) {
+    let last = v.nodes.len() - 1
+    assert v.nodes[last].kind == .Input
+    v.nodes[last].enter = .Some(move msg)
 }
 
 /// An input that shows a dot for each character.

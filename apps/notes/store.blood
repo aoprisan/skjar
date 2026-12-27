@@ -1,0 +1,83 @@
+/// The notes as files: `NAME.txt` in one folder.
+namespace notes
+
+/// Larger files aren't opened: each change wraps the whole text again.
+const LARGEST: u64 = 1_000_000
+
+priv fn path_of(folder: str, name: str) -> str { "$folder/$name.txt" }
+
+/// Does a job and says what became of it. `Leave` is the caller's.
+fn perform(folder: str, job: Job) -> Option<Msg> needs { std.sys.Fs } {
+    match job {
+        .Leave => .None
+        .List => .Some(list(folder))
+        .Load { name } => .Some(load(folder, name))
+        .Save { name, text, old, sure } => .Some(store(folder, name, text, old, sure))
+    }
+}
+
+priv fn list(folder: str) -> Msg needs { std.sys.Fs } {
+    let found = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Listed { names: [] }
+        std.sys.IoError { kind, .. } => return .Failed { why: "Can't read the folder $folder: ${kind.message()}." }
+    }
+    let names: Vec<str> = []
+    for f in found {
+        if (f.kind != .File && f.kind != .Symlink) || f.name.starts_with(".") || !f.name.ends_with(".txt") || f.name.len() < 5 { continue }
+        names.push(f.name[0..f.name.len() - 4].clone())
+    }
+    std.sort.sort_by_key(mut names, { n => n.clone() })
+    .Listed { names }
+}
+
+@derive(Copy, Eq, Show) struct TooLarge {}
+
+priv fn read_small(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, TooLarge } {
+    let real = std.sys.Fs.resolve(path)?
+    if std.sys.Fs.stat(real)?.len > LARGEST { fail TooLarge {} }
+    std.sys.Fs.read_regular_bounded(real, LARGEST)?
+}
+
+priv fn load(folder: str, name: str) -> Msg needs { std.sys.Fs } {
+    let path = path_of(folder, name)
+    let raw = read_small(path) catch {
+        std.sys.IoError { kind, .. } => return .Failed { why: "Can't open \"$name\": ${kind.message()}." }
+        TooLarge { .. } => return .Failed { why: "\"$name\" is too large to open: it has over ${LARGEST / 1000} kB." }
+    }
+    let text = std.bytes.Bytes.into_str(move raw) catch { std.Malformed { .. } => return .Failed { why: "\"$name\" isn't UTF-8 text." } }
+    .Loaded { name: name.clone(), text }
+}
+
+priv fn store(folder: str, name: str, text: str, old: Option<str>, sure: bool) -> Msg needs { std.sys.Fs } {
+    let path = path_of(folder, name)
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't make the folder $folder: ${kind.message()}." } }
+    let there = std.sys.Fs.exists(path) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't save \"$name\": ${kind.message()}." } }
+    if there {
+        if !sure && !holds(path, old) { return .Taken { name: name.clone() } }
+        // `write` would replace a link itself, not what it stands for.
+        path = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't save \"$name\": ${kind.message()}." } }
+    }
+    // Whole or not at all, and on the disk when it returns.
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => return .Failed { why: "Can't save \"$name\": ${kind.message()}." } }
+    .Saved { name: name.clone(), text: text.clone() }
+}
+
+/// The file is as this program knows it. One that can't be read isn't.
+priv fn holds(path: str, old: Option<str>) -> bool needs { std.sys.Fs } {
+    let .Some(text) = old else { return false }
+    let now: Option<str> = try std.sys.Fs.read_text(path)
+    now == .Some(text.clone())
+}
+
+/// Saves a text whose program is about to end under a name nothing has yet.
+fn rescue(folder: str, text: str) -> Option<str> needs { std.sys.Fs } {
+    for n in 1u64..1000 {
+        let name = "Unsaved $n"
+        match store(folder, name, text, .None, false) {
+            .Saved { .. } => return .Some(path_of(folder, name))
+            .Taken { .. } => continue
+            _ => return .None
+        }
+    }
+    .None
+}

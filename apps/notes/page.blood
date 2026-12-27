@@ -1,0 +1,173 @@
+/// The page and its dialogs. Pure: what needs a file is a `Job`, and its result comes back as a `Msg`.
+namespace notes
+
+@derive(Eq) enum Msg {
+    Wrote { text: str }, New, Open, Save, Leave
+    /// In the dialogs.
+    Named { name: str }, Name, Replace, Other, Keep, Discard, Pick { at: u64 }, Load, Cancel
+    /// What became of a job.
+    Listed { names: Vec<str> }, Loaded { name: str, text: str }, Saved { name: str, text: str }, Taken { name: str }, Failed { why: str }
+}
+
+/// `old` is what the file should hold, or `.None` if there should be none. `sure` replaces it anyway.
+@derive(Eq, Show) enum Job { List, Load { name: str }, Save { name: str, text: str, old: Option<str>, sure: bool }, Leave }
+
+/// The dialog that is open.
+@derive(Copy, Eq, Show) enum Ask { None, Name, Replace, Lose, Open, Trouble }
+
+/// What goes on once the text is saved or given up.
+@derive(Copy, Eq, Show) enum Next { Stay, New, Open, Leave }
+
+@derive(Eq) struct State {
+    text: str = "", name: str = ""
+    /// What the file held when it was last read or written.
+    saved: str = ""
+    /// Each text gets a box of its own, so that caret and undo don't carry over.
+    count: u64 = 0
+    ask: Ask = .None, next: Next = .Stay
+    typed: str = "", why: str = ""
+    names: Vec<str> = [], picked: Option<u64> = .None
+}
+
+fn State.is_unsaved(s: State) -> bool { s.text != s.saved }
+
+fn draw(s: State, folder: str, mut v: skjar.View<Msg>) {
+    v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
+        v.row("head", skjar.Box { w: .Fill, gap: 14 }) { mut v =>
+            v.label("title", if s.name == "" { "New note" } else { s.name.clone() }, .Title)
+            v.row("space", skjar.Box { w: .Fill }) { _ => }
+            v.label("state", if s.is_unsaved() { "Not saved" } else if s.name != "" { "Saved" } else { "" }, .Small)
+            v.button("new", "New", .New)
+            v.button("open", "Open", .Open)
+            v.button("save", "Save", .Save)
+        }
+        v.area("text-${s.count}", .Fill, .Fill, s.text, { move text => .Wrote { text: move text } }, "Write something")
+    }
+    let look = skjar.Box { w: .Px { n: 340 }, pad: 20, gap: 14 }
+    let half = skjar.Box { w: .Fill, gap: 14 }
+    match s.ask {
+        .None => {}
+        .Name => v.dialog("ask-name", look, .Some(.Cancel)) { mut v =>
+            v.label("name-title", "Save as", .Title)
+            v.input("name", .Fill, s.typed, { move name => .Named { name: move name } }, "Name")
+            v.on_enter(.Name)
+            v.text("name-why", if s.why != "" { s.why.clone() } else { "In $folder" }, .Small)
+            v.row("name-row", half) { mut v =>
+                v.tile("name-no", .Fill, .Fit, "Cancel", .Cancel)
+                v.tile("name-yes", .Fill, .Fit, "Save", .Name)
+            }
+        }
+        .Replace => v.dialog("ask-replace", look, .Some(.Cancel)) { mut v =>
+            v.label("replace-title", "Replace it?", .Title)
+            v.text("replace-text", if s.typed == s.name { "\"${s.typed}\" was changed by another program since it was opened." } else { "There is a note \"${s.typed}\" already." })
+            v.row("replace-row", half) { mut v =>
+                v.tile("replace-no", .Fill, .Fit, "Other name", .Other)
+                v.tile("replace-yes", .Fill, .Fit, "Replace", .Replace)
+            }
+        }
+        .Lose => v.dialog("ask-lose", look, .Some(.Cancel)) { mut v =>
+            v.label("lose-title", "Save the changes?", .Title)
+            v.text("lose-text", "Otherwise they are lost.")
+            v.row("lose-row", half) { mut v =>
+                v.tile("lose-yes", .Fill, .Fit, "Save", .Keep)
+                v.tile("lose-no", .Fill, .Fit, "Don't save", .Discard)
+            }
+            v.tile("lose-stay", .Fill, .Fit, "Cancel", .Cancel)
+        }
+        .Open => v.dialog("ask-open", look, .Some(.Cancel)) { mut v =>
+            v.label("open-title", "Open", .Title)
+            if s.names.is_empty() { v.text("open-none", "There are no notes in $folder yet.") }
+            else { v.list("open-list", .Fill, .Px { n: 150 }, s.names, s.picked, { at => .Pick { at } }) }
+            v.row("open-row", half) { mut v =>
+                v.tile("open-no", .Fill, .Fit, "Cancel", .Cancel)
+                if !s.names.is_empty() { v.tile("open-yes", .Fill, .Fit, "Open", .Load) }
+            }
+        }
+        .Trouble => v.dialog("trouble", look, .Some(.Cancel)) { mut v =>
+            v.label("trouble-title", "That didn't work", .Title)
+            v.text("trouble-text", s.why)
+            v.tile("trouble-ok", .Fill, .Fit, "OK", .Cancel)
+        }
+    }
+}
+
+/// Why a file can't have this name.
+fn wrong_with(name: str) -> Option<str> {
+    if name == "" { return .Some("It needs a name.") }
+    if name.starts_with(".") { return .Some("A name can't begin with a dot.") }
+    if name.contains("/") { return .Some("A name can't contain a slash.") }
+    for c in name.chars() { if c < 32 || c == 127 { return .Some("A name can't contain this character.") } }
+    if name.len() > 200 { return .Some("This name is too long.") }
+    .None
+}
+
+priv fn save(mut s: State, name: str, sure: bool) -> Option<Job> {
+    let old: Option<str> = if name == s.name { .Some(s.saved.clone()) } else { .None }
+    .Some(.Save { name: name.clone(), text: s.text.clone(), old, sure })
+}
+
+/// Under its own name, or asks for one.
+priv fn save_now(mut s: State) -> Option<Job> {
+    s.ask = .None
+    if s.name != "" { return save(mut s, s.name.clone(), false) }
+    s.typed = ""
+    s.why = ""
+    s.ask = .Name
+    .None
+}
+
+/// Goes on with `next`, unless there is something to lose.
+priv fn want(mut s: State, next: Next) -> Option<Job> {
+    s.next = next
+    if s.is_unsaved() { s.ask = .Lose; return .None }
+    go_on(mut s)
+}
+
+priv fn go_on(mut s: State) -> Option<Job> {
+    s.ask = .None
+    match std.mem.replace(mut s.next, .Stay) {
+        .Stay => .None
+        .New => { s = State { count: s.count + 1 }; .None }
+        .Open => .Some(.List)
+        .Leave => .Some(.Leave)
+    }
+}
+
+fn update(mut s: State, m: Msg) -> Option<Job> {
+    match m {
+        .Wrote { text } => { s.text = text.clone(); .None }
+        .New => want(mut s, .New)
+        .Open => want(mut s, .Open)
+        .Leave => want(mut s, .Leave)
+        .Save => { s.next = .Stay; save_now(mut s) }
+        .Keep => save_now(mut s)
+        .Discard => {
+            // Given up only now: a dialog that is cancelled later must find the text still there.
+            if s.next == .Open { s.ask = .None; return .Some(.List) }
+            go_on(mut s)
+        }
+        .Named { name } => { s.typed = name.clone(); s.why = ""; .None }
+        .Name => {
+            s.typed = s.typed.trim().clone()
+            if wrong_with(s.typed) is .Some(why) { s.why = why.clone(); return .None }
+            save(mut s, s.typed.clone(), false)
+        }
+        .Replace => save(mut s, s.typed.clone(), true)
+        .Other => { s.why = ""; s.ask = .Name; .None }
+        .Cancel => { s.ask = .None; s.next = .Stay; .None }
+        .Pick { at } => { s.picked = .Some(at); .None }
+        .Load => match s.picked { .Some(at) if at < s.names.len() => .Some(.Load { name: s.names[at].clone() }), _ => .None }
+        .Listed { names } => {
+            s.names = names.clone()
+            s.picked = .None
+            for i in 0..s.names.len() { if s.names[i] == s.name { s.picked = .Some(i) } }
+            s.next = .Stay
+            s.ask = .Open
+            .None
+        }
+        .Loaded { name, text } => { s = State { name: name.clone(), text: text.clone(), saved: text.clone(), count: s.count + 1 }; .None }
+        .Saved { name, text } => { s.name = name.clone(); s.saved = text.clone(); go_on(mut s) }
+        .Taken { name } => { s.typed = name.clone(); s.ask = .Replace; .None }
+        .Failed { why } => { s.why = why.clone(); s.next = .Stay; s.ask = .Trouble; .None }
+    }
+}

@@ -1,37 +1,14 @@
-/// A page to write on, which fills the screen and gives way to the on-screen keyboard. Nothing is saved.
+/// A page to write on, which fills the screen and gives way to the on-screen keyboard. Notes are
+/// `NAME.txt` files in FOLDER, `$HOME/notes` unless `--folder FOLDER` comes first.
 ///
 /// `notes --screen [CARD [TTY [SECONDS [SCALE]]]]` runs on the display, with the same arguments as
-/// `widgets`. Escape ends it. `notes [WIDTH HEIGHT [EVENT...]]` draws headless and writes `notes.png`.
+/// `widgets`, but goes on without input while something isn't saved. Escape ends it, and asks first
+/// then. `notes [WIDTH HEIGHT [EVENT...]]` draws headless and writes `notes.png`. It does save and open.
 namespace notes
 
-@derive(Eq) enum Msg { Wrote { text: str }, Clear }
-
-@derive(Eq) struct State { text: str = "" }
-
-fn draw(s: State, mut v: skjar.View<Msg>) {
-    let long: u64 = 0
-    for _ in s.text.chars() { long += 1 }
-    v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
-        v.row("head", skjar.Box { w: .Fill, gap: 14 }) { mut v =>
-            v.label("title", "Notes", .Title)
-            v.row("space", skjar.Box { w: .Fill }) { _ => }
-            v.label("long", "$long characters", .Small)
-            v.button("clear", "Clear", .Clear)
-        }
-        v.area("text", .Fill, .Fill, s.text, { move text => .Wrote { text: move text } }, "Write something")
-    }
-}
-
-fn update(mut s: State, m: Msg) {
-    match m {
-        .Wrote { text } => s.text = text.clone()
-        .Clear => s = State {}
-    }
-}
-
-fn show(mut u: skjar.Ui<Msg>, s: State, now: Option<u64> = .None) -> skjar.Damage {
+fn show(mut u: skjar.Ui<Msg>, s: State, folder: str, now: Option<u64> = .None) -> skjar.Damage {
     let v = skjar.View.new<Msg>()
-    draw(s, mut v)
+    draw(s, folder, mut v)
     u.show(move v, now)
 }
 
@@ -46,20 +23,39 @@ fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> needs { std.sys.Fs } fails { Fault } 
     skjar.Ui.new<Msg>(w, h, move fonts)
 }
 
-fn headless(w: u64, h: u64, events: [skjar.Event]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+/// Takes one event, with the jobs it causes. False means that this was the end.
+fn take(mut u: skjar.Ui<Msg>, mut s: State, folder: str, e: skjar.Event) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let msg = if e == .Escape && !u.wants_escape() { Option.Some(Msg.Leave) } else { u.event(e) }
+    while msg is .Some(m) {
+        let job = update(mut s, m)
+        match m {
+            // For the tests in QEMU. What people write is nobody else's business.
+            .Wrote { text } => if std.sys.Env.var("NOTES_LOG").is_some() { let lines = text.replace("\n", "|"); std.sys.Stdio.eprintln("notes: wrote $lines.") }
+            .Saved { name, .. } => std.sys.Stdio.eprintln("notes: saved $name.")
+            .Loaded { name, .. } => std.sys.Stdio.eprintln("notes: opened $name.")
+            .Failed { why } => std.sys.Stdio.eprintln("notes: $why")
+            _ => {}
+        }
+        if job == .Some(.Leave) { return false }
+        msg = match job { .Some(j) => perform(folder, j), .None => .None }
+    }
+    true
+}
+
+fn headless(folder: str, w: u64, h: u64, events: [skjar.Event]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let u = new_ui(w, h)?
     let s = State {}
-    let _ = show(mut u, s)
+    let _ = show(mut u, s, folder)
     for e in events {
-        if u.event(e) is .Some(m) { update(mut s, m) }
-        let d = show(mut u, s)
+        if !take(mut u, mut s, folder, e) { break }
+        let d = show(mut u, s, folder)
         std.sys.Stdio.eprintln("$e: $d")
     }
     let png = image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: u.surface.to_rgba() }) catch { _ => fail Fault { msg: "can't encode the PNG" } }
     std.sys.Fs.write("notes.png", png) catch { std.sys.IoError { .. } => fail Fault { msg: "can't write notes.png" } }
 }
 
-fn guarded(args: Vec<str>) -> u8
+fn guarded(folder: str, args: Vec<str>) -> u8
     needs { skjar.Kernel, std.os.Libc, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Fault }
 {
@@ -67,13 +63,13 @@ fn guarded(args: Vec<str>) -> u8
     let tty = if args.len() > 1 { args[1].clone() } else { "/dev/tty" }
     let hold = if args.len() > 2 { args[2].clone() } else { "60" }
     let scale = if args.len() > 3 { args[3].clone() } else { "auto" }
-    let end = skjar.guard(tty, ["--child", card, tty.clone(), hold, scale]) catch { e => fail Fault { msg: "can't run the UI: $e" } }
+    let end = skjar.guard(tty, ["--child", card, tty.clone(), hold, scale, folder.clone()]) catch { e => fail Fault { msg: "can't run the UI: $e" } }
     std.sys.Stdio.eprintln("notes: UI ended ${end.exit}, console restored: ${end.restored}")
     end.status()
 }
 
-fn child(card: str, path: str, patience: u64, scale: Option<i64>)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+fn child(folder: str, card: str, path: str, patience: u64, scale: Option<i64>)
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { Fault }
 {
     let tty = skjar.open_tty(path) catch { e => fail Fault { msg: "can't open the console: $e" } }
@@ -82,34 +78,34 @@ fn child(card: str, path: str, patience: u64, scale: Option<i64>)
     u.resize(screen.width(), screen.height())
     u.set_scale(scale ?? screen.scale())
     std.sys.Stdio.eprintln("notes: running")
-    let ran = try run(mut screen, mut u, patience * 1_000_000_000)
+    let s = State {}
+    let ran = try run(mut screen, mut u, mut s, folder, patience * 1_000_000_000)
     screen.close()
+    // The display is gone, but not the text.
+    if ran.is_err() && s.is_unsaved() {
+        let to = rescue(folder, s.text) ?? "nowhere: that failed, too"
+        std.sys.Stdio.eprintln("notes: the text that wasn't saved is in $to")
+    }
     if ran is .Err(e) { fail Fault { msg: e.message() } }
 }
 
-fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, mut s: State, folder: str, patience_ns: u64)
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { skjar.ScreenError }
 {
-    let s = State {}
     let patience = skjar.Patience.new(patience_ns)
     loop {
         if screen.is_ready() {
-            let damage = show(mut u, s, .Some(std.sys.Clock.now()))
+            let damage = show(mut u, s, folder, .Some(std.sys.Clock.now()))
             screen.show(mut u.surface, damage)?
         }
         let .Some(events) = screen.next(mut patience, u.is_moving())? else {
+            // Somebody typed, so the devices work. They may be thinking.
+            if s.is_unsaved() { patience = skjar.Patience.new(patience_ns); continue }
             std.sys.Stdio.eprintln("notes: no input, ending")
             return
         }
-        for e in events {
-            if e == .Escape && !u.wants_escape() { return }
-            if u.event(e) is .Some(m) {
-                update(mut s, m)
-                let lines = s.text.replace("\n", "|")
-                std.sys.Stdio.eprintln("notes: wrote $lines.")
-            }
-        }
+        for e in events { if !take(mut u, mut s, folder, e) { return } }
     }
 }
 
@@ -128,20 +124,25 @@ pub fn main() -> u8 {
     provide { std.sys.Host, skjar.Kernel, std.os.Libc, std.Unsafe } {
         let args = std.os.args()
         try {
-            if args.is_empty() { headless(640, 480, [])?; return 0 }
+            let folder = "${std.sys.Env.var_non_empty("HOME") ?? "."}/notes"
+            if args.len() >= 2 && args[0] == "--folder" {
+                folder = args[1].clone()
+                args = args.slice(2, args.len())
+            }
+            if args.is_empty() { headless(folder, 640, 480, [])?; return 0 }
             if args[0] == "--screen" && args.len() <= 5 {
                 if args.len() >= 4 { let _ = number(args[3])? }
                 if args.len() == 5 { let _ = percent(args[4])? }
-                return guarded(args.slice(1, args.len()))?
+                return guarded(folder, args.slice(1, args.len()))?
             }
-            if args[0] == "--child" && args.len() == 5 { child(args[1], args[2], number(args[3])?, percent(args[4])?)?; return 0 }
+            if args[0] == "--child" && args.len() == 6 { child(args[5], args[1], args[2], number(args[3])?, percent(args[4])?)?; return 0 }
             if args.len() >= 2 && !args[0].starts_with("--") {
                 let events: Vec<skjar.Event> = []
                 for a in args.slice(2, args.len()) { events.append_copy(skjar.events_of(a) ?? { fail Fault { msg: "$a is not an event" } }) }
-                headless(number(args[0])?, number(args[1])?, events)?
+                headless(folder, number(args[0])?, number(args[1])?, events)?
                 return 0
             }
-            fail Fault { msg: "usage: notes [WIDTH HEIGHT [EVENT...]] | notes --screen [CARD [TTY [SECONDS [SCALE]]]]" }
+            fail Fault { msg: "usage: notes [--folder FOLDER] [WIDTH HEIGHT [EVENT...]] | notes [--folder FOLDER] --screen [CARD [TTY [SECONDS [SCALE]]]]" }
         } catch {
             Fault { msg } => { std.sys.Stdio.eprintln("notes: $msg"); 1 }
         }

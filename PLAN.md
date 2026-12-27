@@ -293,7 +293,7 @@ Limits:
 - With `.Fill` as its height it gives way when the keyboard opens. One of a fixed height moves up, as far as the caret's line stays in view.
 - Pasted text keeps its line breaks. In an input they still become spaces.
 - `Font.wrap` adds up widths instead of measuring each line again for every letter. A test compares it with the slow way.
-- `apps/notes` is a page to write on. It saves nothing.
+- `apps/notes` is a page to write on. It saves nothing until Phase 17.
 
 Headless: the random test uses one half of the time, and a test of its own checks that the caret stays in view whatever is typed. In QEMU 8.2, the lane `writing` types by finger and keyboard, moves a line and scrolls. Mouse in a text box: headless only.
 
@@ -317,8 +317,27 @@ Headless: after any edits, undoing all gives the first text, and redoing all the
 
 Limits:
 
-- Text that a program changes by itself, such as by Clear in `notes`, ends the past: that can't be undone.
+- Text that a program changes by itself ends the past: that can't be undone.
 - A password has no undo, so that no old one stays in memory for it.
+
+## Phase 17: notes in files. Done headless and in QEMU, not yet on hardware
+
+- `notes` has New, Open and Save instead of Clear. A note is `NAME.txt` in `$HOME/notes`, or in the folder after `--folder`.
+- New, Open and Escape ask first if something isn't saved: save it, don't, or stay. While something isn't saved, the time limit without input doesn't end the program.
+- Save asks before it replaces a file that another program wrote or changed. A file is written whole or not at all, and is on the disk when Save is done.
+- If the display fails, unsaved text goes to a file `Unsaved 1` (or the next free number) in the same folder.
+- `View.on_enter` says what Enter sends in an input. Until now it did nothing there.
+- The app has three parts: `page.blood` is pure and returns a `Job` for whatever needs a file, `store.blood` does it, and `main.blood` has the loop. It prints what is typed only with `NOTES_LOG` set, as the tests do.
+
+Headless: random taps never lose unsaved text without "Don't save", and the file always holds what the page calls saved. In QEMU 8.2, the lane `filing` saves, opens, declines to save, and meets a file that something else changed. The file for a failed display was tested on its own only, not with a display that fails.
+
+Limits:
+
+- A crash, a kill or a power cut loses what wasn't saved.
+- Notes over 1 MB aren't opened. A letter typed into 200 kB took 12 ms headless.
+- Tabs, line ends from Windows and letters that the font lacks don't show, but stay in the file.
+- No subfolders, and no renaming or deleting.
+- No Ctrl-S.
 
 ## Known limits today
 
