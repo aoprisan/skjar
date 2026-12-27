@@ -209,6 +209,8 @@ class Guest:
         self.qmp.readline()
         self.ask("qmp_capabilities")
         self.count = 0
+        # After each packet of `send`. A finger that lifts later than 60 ms after its last move has rested.
+        self.pause = 0.1
         # Anything sent before the guest opens its serial line is lost.
         self.read(r"guest ready\r?\n", 120)
 
@@ -271,7 +273,7 @@ class Guest:
     def send(self, *events):
         """One packet of mouse, tablet or touch events, each a (type, data) pair."""
         self.ask("input-send-event", events=[{"type": t, "data": d} for t, d in events])
-        time.sleep(0.1)
+        time.sleep(self.pause)
 
     def shot(self, name):
         """The PNG is for people; decoding it here would be slow."""
@@ -440,7 +442,7 @@ def tablet(t):
     t.check("a cursor at the last pixel hurts nothing", "running" in t.g.sh("cat /tmp/log") and t.g.sh("pid_of --child") != "")
 
 
-def fingers(t):
+def fingers(t, size=(W, H)):
     """Returns what puts a finger down in a slot, moves it, or lifts it."""
     ids, now = iter(range(1, 1000)), {}
 
@@ -448,7 +450,7 @@ def fingers(t):
         if what != "data":
             now[slot] = next(ids) if what == "begin" else -1
         ev = [("mtt", {"type": what, "slot": slot, "tracking-id": now[slot], "axis": "x", "value": 0})] if what != "data" else []
-        for axis, v, n in [("x", at[0], W), ("y", at[1], H)] if at else []:
+        for axis, v, n in [("x", at[0], size[0]), ("y", at[1], size[1])] if at else []:
             ev.append(("mtt", {"type": "data", "slot": slot, "tracking-id": now[slot], "axis": axis, "value": round(v * 32767 / (n - 1))}))
         t.g.send(*ev)
     return finger
@@ -715,6 +717,48 @@ def touchpad(t):
     t.back("after Escape")
 
 
+def small(t):
+    """A screen that the widgets don't fit on: the page scrolls."""
+    size = SIZES[small]
+    finger = fingers(t, size)
+
+    def frame(name, *events):
+        return render(name, *events, app="widgets", size=size)
+
+    t.start("form")
+    t.sees("the page has a scroll bar", frame("small0"))
+    # Between the list and the box beside it, where only the page can move. Up, slowly, then let go at rest.
+    finger(0, "begin", (314, 340))
+    for y in range(335, 275, -5):
+        finger(0, "data", (314, y))
+    time.sleep(0.4)
+    finger(0, "end")
+    want = frame("small1", "drag:314,340,314,280")
+    # What was at row 100 is 60 rows higher, but for the bar on the right.
+    row = lambda f, y: f[2][y * size[0] * 3:(y * size[0] + 600) * 3]
+    t.check("the page itself moves in the headless render", row(want, 40) == row(frame("small0"), 100) != row(want, 100))
+    t.sees("it goes with a finger, as far as that goes", want)
+    t.g.pause = 0.02
+    finger(0, "begin", (314, 280))
+    for y in range(277, 229, -3):
+        finger(0, "data", (314, y))
+    finger(0, "end")
+    t.g.pause = 0.1
+    down = ["scroll:314,280,-999"]
+    t.sees("let go 18 pixels before its end, it rolls there", frame("small2", *down))
+    finger(0, "begin", (215, 298))
+    finger(0, "end")
+    t.logs("a tap lands on what is there now", "dim true")
+    # Tab goes round from nothing to the slider, which is out of view.
+    t.g.press("tab")
+    t.g.press("right")
+    t.logs("the keyboard uses what Tab brought back", "volume 35,")
+    t.sees("and it is in view", frame("small3", *down, "215,298", "tab", "right"))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
 def turn(picture, degrees):
     """Clockwise."""
     w, h, px = picture
@@ -934,13 +978,16 @@ LANES = {
              "inject-error.0.iotype=read,inject-error.0.errno=5,inject-error.0.sector=300000,if=none,id=bad", "virtio-blk-pci,drive=bad"],
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
-    turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [],
+    turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
 }
 
 
-def direct(vmlinuz, old=False, more=""):
+SIZES = {small: (640, 360)}
+
+
+def direct(vmlinuz, old=False, more="", size=(W, H)):
     """Starts the kernel without firmware or boot loader."""
-    card = ["-vga", "cirrus"] if old else ["-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}"]
+    card = ["-vga", "cirrus"] if old else ["-vga", "none", "-device", f"virtio-gpu-pci,xres={size[0]},yres={size[1]}"]
     return ["-machine", "pc,accel=tcg", "-m", "512", "-kernel", vmlinuz, "-initrd", f"{OUT}/initramfs",
             "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1" + " old_card" * old + more, *card]
 
@@ -950,7 +997,7 @@ KERNEL_ARGS = {tilted: " video=Virtual-1:panel_orientation=left_side_up", touchp
 
 def lane(vmlinuz, frames, checks):
     old = checks is old_card
-    t = Lane(Guest(checks.__name__, direct(vmlinuz, old, KERNEL_ARGS.get(checks, "")), LANES[checks]), frames, checks.__name__, not old)
+    t = Lane(Guest(checks.__name__, direct(vmlinuz, old, KERNEL_ARGS.get(checks, ""), SIZES.get(checks, (W, H))), LANES[checks]), frames, checks.__name__, not old)
     try:
         t.boot()
         checks(t)
@@ -980,7 +1027,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

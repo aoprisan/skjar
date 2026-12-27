@@ -3,7 +3,7 @@
 /// that captures, because Blood can't store one.
 namespace skjar
 
-@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Text, Button, Toggle, Check, Bar, Slider, List, Input }
+@derive(Copy, Eq, Show) pub enum Kind { Col, Row, Label, Text, Button, Toggle, Check, Bar, Slider, List, Input, Scroll }
 
 @derive(Copy, Eq, Show) pub enum Size { Fit, Fill, Px { n: i64 } }
 
@@ -30,11 +30,14 @@ pub struct Node<Msg> {
     /// One past this node's last descendant.
     pub end: u64
     pub look: Box, pub text: str, pub on: bool
-    /// 0..=max for a bar or slider; the selected index, or -1, for a list.
+    /// 0..=max for a bar or slider; the selected index, or -1, for a list. A scroll area's `max` is
+    /// its content's height, `value` how far it is scrolled, and `on` whether it has a scroll bar.
     pub value: i64, pub max: i64
     pub items: Vec<str>
     pub act: Act<Msg>
     pub rect: IRect
+    /// The part of `rect` that the scroll areas around it leave in view.
+    pub seen: IRect
 }
 
 /// Whether Tab stops here and a tap means something.
@@ -47,7 +50,7 @@ pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
     Node {
         kind, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), on: false, value: 0, max: 0, items: [], act: move act
-        rect: IRect { x: 0, y: 0, w: 0, h: 0 }
+        rect: IRect { x: 0, y: 0, w: 0, h: 0 }, seen: IRect { x: 0, y: 0, w: 0, h: 0 }
     }
 }
 
@@ -74,6 +77,12 @@ pub fn View.col<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>
 
 pub fn View.row<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>) -> ()) {
     group(mut v, .Row, key, look, body)
+}
+
+/// A column that scrolls when its children need more height than it has. As `look.h`, `.Fill` or
+/// `.Px` make sense: with `.Fit` it is as tall as its children. The scroll bar gets room of its own.
+pub fn View.scroll<Msg>(mut v: View<Msg>, key: str, look: Box, body: (mut View<Msg>) -> ()) {
+    group(mut v, .Scroll, key, look, body)
 }
 
 /// One line. If there isn't room for it, it ends in an ellipsis.
@@ -156,9 +165,40 @@ priv const CHECK: i64 = 22
 
 priv fn row_height(font: Font) -> i64 { font.height() + 12 }
 
+/// What a scroll area's bar takes from its width.
+priv const BAR: i64 = 12
+
+/// Lays out as if nothing were scrolled. An area that turns out to need a scroll bar makes its
+/// children narrower, and so perhaps taller: then all of it is done again.
+pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
+    loop {
+        v.lay(font, area)
+        let again = false
+        for i in 0..v.nodes.len() {
+            if v.nodes[i].kind != .Scroll || v.nodes[i].on || v.nodes[i].max <= v.nodes[i].rect.h { continue }
+            v.nodes[i].on = true
+            again = true
+        }
+        if !again { return }
+    }
+}
+
+/// Moves what is inside a scroll area `i` up by its offset, and notes which part of each node is in view. Goes
+/// from the root down, one node at a time; `limits` holds where each node's children may show.
+fn View.place<Msg>(mut v: View<Msg>, i: u64, area: IRect, mut limits: Vec<IRect>) {
+    let limit = if i == 0 { area } else { limits[v.nodes[i].parent] }
+    let r = v.nodes[i].rect
+    let seen = r.clip(limit)
+    v.nodes[i].seen = seen
+    if v.nodes[i].kind != .Scroll { limits.push(limit); return }
+    if v.nodes[i].on { r.w -= BAR }
+    limits.push(r.clip(limit))
+    for c in i + 1..v.nodes[i].end { v.nodes[c].rect.y -= v.nodes[i].value }
+}
+
 /// Widths first, since the height of text depends on them; then heights. Each from the leaves up,
 /// then from the root down. `.Fill` children share what the others leave.
-pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
+priv fn View.lay<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
     if v.nodes.is_empty() { return }
     for i in 0..v.nodes.len() { v.nodes[i].rect = IRect { x: 0, y: 0, w: 0, h: 0 } }
     for across in [true, false] {
@@ -167,6 +207,7 @@ pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
             i -= 1
             let look = v.nodes[i].look
             let fit = (if across { v.fit_width(i, font) } else { v.fit_height(i, font) }) + 2 * look.pad
+            if !across && v.nodes[i].kind == .Scroll { v.nodes[i].max = fit }
             if across { v.nodes[i].rect.w = fixed(look.w, fit) } else { v.nodes[i].rect.h = fixed(look.h, fit) }
         }
         if across {
@@ -178,7 +219,7 @@ pub fn View.layout<Msg>(mut v: View<Msg>, font: Font, area: IRect) {
         }
         for p in 0..v.nodes.len() {
             let kind = v.nodes[p].kind
-            if kind == .Col || kind == .Row { if across == (kind == .Row) { v.line_up(p, across) } else { v.stretch(p, across) } }
+            if kind == .Col || kind == .Row || kind == .Scroll { if across == (kind == .Row) { v.line_up(p, across) } else { v.stretch(p, across) } }
         }
     }
 }
@@ -191,6 +232,7 @@ priv fn View.fit_width<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
         .Check => CHECK + 10 + font.width(v.nodes[i].text)
         .Row => v.around(i, true)
         .Col => v.around(i, true)
+        .Scroll => v.around(i, true) + if v.nodes[i].on { BAR } else { 0 }
         _ => 200
     }
 }
@@ -208,6 +250,7 @@ priv fn View.fit_height<Msg>(v: View<Msg>, i: u64, font: Font) -> i64 {
         .List => 5 * row_height(font) + 2 * EDGE
         .Input => font.height() + 20
         .Col => v.around(i, false)
+        .Scroll => v.around(i, false)
         .Row => v.around(i, false)
     }
 }
@@ -247,7 +290,7 @@ priv fn View.line_up<Msg>(mut v: View<Msg>, p: u64, across: bool) {
 /// The other direction, in which each child has the parent to itself.
 priv fn View.stretch<Msg>(mut v: View<Msg>, p: u64, across: bool) {
     let pad = v.nodes[p].look.pad
-    let room = v.nodes[p].long(across) - 2 * pad
+    let room = v.nodes[p].long(across) - 2 * pad - if across && v.nodes[p].on { BAR } else { 0 }
     let start = v.nodes[p].start(across) + pad
     for c in v.children(p) {
         let long = v.nodes[c].long(across)

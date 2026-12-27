@@ -15,7 +15,7 @@ const OPTIONS: [str; 3] = ["Repeat until it fails", "Keep a log", "Beep when don
 
 fn draw(s: State, mut v: skjar.View<Msg>) {
     let card = skjar.Box { w: .Fill, pad: 16, gap: 14, radius: 12, bg: .Some(0x222733) }
-    v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
+    v.scroll("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
         v.label("title", "Every widget skjar has")
         v.row("volume", card) { mut v =>
             v.label("volume-label", "Volume ${s.volume} of 100")

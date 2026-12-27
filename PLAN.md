@@ -141,6 +141,27 @@ Limits:
 - Lines break at spaces only, so Chinese or Japanese breaks anywhere, and there is no hyphenation. Buttons and checks don't shorten their text.
 - An fbdev doesn't tell its orientation; pass a `turn`.
 
+## Phase 7: pages that scroll. Done headless and in QEMU, not yet on hardware
+
+`View.scroll` is a column that scrolls when its children need more height than it has. Before, what didn't fit on the screen couldn't be reached.
+
+- It moves by finger (rolling on when let go), scroll bar, wheel, two fingers on a touchpad, and by arrows, Page, Home and End when the focused widget has no use for them.
+- How fast it rolls comes from the kernel's time stamps of the finger, no longer from frame to frame, so a flick that is over within one frame counts, too.
+- A press on a button that turns into a drag scrolls and presses nothing. A slider keeps its drags.
+- Tab scrolls the focused widget into view.
+- Areas can be nested and hold lists. The wheel goes to the innermost one that can still move that way.
+- The bar takes 12 pixels of width, and only while there is something to scroll.
+
+`widgets`, and the main and question pages of `hwtest`, are such pages now.
+
+Headless: random events on lists inside an area inside another one repaint in parts exactly as in full. Tab reaches every button of `hwtest` at 400x240. In QEMU 8.2, the new lane `small` scrolls the widgets at 640x360 by finger and Tab, compared with the headless render.
+
+Limits:
+
+- Only up and down. A row too wide for the screen is still cut off.
+- A slider catches a swipe that starts on it.
+- While an area scrolls, all of it is painted again each frame.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

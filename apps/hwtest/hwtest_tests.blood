@@ -150,3 +150,21 @@ test "every page fits 640x480, with each button whole and none on top of another
         }
     }
 }
+
+test "on 400x240 every button of the main page can be reached by Tab, and is whole" {
+    provide { std.sys.SystemFs } {
+        let s = State { report: .Some(Report.new("A processor, 1 core, 512 MiB")) }
+        let u = new_ui(400, 240) catch { Fault { .. } => { assert false; return } }
+        let _ = show(mut u, s)
+        let seen: u64 = 0
+        for key in ["cpu-go", "keyboard-go", "all", "stop", "end"] {
+            for _ in 0..20 {
+                let _ = u.event(.Tab)
+                let _ = show(mut u, s)
+                let .Some(b) = u.rect_of(key) else { assert false; return }
+                if b.clip(u.surface.bounds()) == b { seen += 1; break }
+            }
+        }
+        assert seen == 5
+    }
+}

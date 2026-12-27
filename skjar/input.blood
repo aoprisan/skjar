@@ -89,6 +89,42 @@ pub struct Decoder {
     /// When the last record was made, in microseconds from any start.
     priv time: i64 = 0
     priv pad: Pad = Pad {}
+    /// Of the press, or of two fingers on a touchpad.
+    priv pace: Pace = Pace {}
+}
+
+/// How fast something moves up or down, by the kernel's clock and so whatever the program is busy
+/// with: over the last 50 to 100 ms, or since it last started to move.
+@derive(Copy, Eq, Show)
+priv struct Pace {
+    from: i64 = 0, from_y: i64 = 0
+    mid: i64 = 0, mid_y: i64 = 0
+    moved: i64 = 0, y: i64 = 0
+}
+
+/// In microseconds. Longer without movement is a rest.
+priv const REST: i64 = 60_000
+
+priv fn Pace.start(time: i64, y: i64) -> Pace { Pace { from: time, from_y: y, mid: time, mid_y: y, moved: time, y } }
+
+priv fn Pace.to(mut p: Pace, time: i64, y: i64) {
+    if y == p.y { return }
+    if time.saturating_sub(p.moved) > REST { p = Pace.start(time.saturating_sub(10_000), p.y) }
+    p.y = y
+    p.moved = time
+    if time.saturating_sub(p.mid) >= 50_000 {
+        p.from = p.mid
+        p.from_y = p.mid_y
+        p.mid = time
+        p.mid_y = y
+    }
+}
+
+/// Pixels a second, or 0 after a rest or for a time too short to measure.
+priv fn Pace.speed(p: Pace, time: i64) -> i64 {
+    let long = time.saturating_sub(p.from)
+    if time.saturating_sub(p.moved) > REST || long < 5000 { return 0 }
+    std.num.clamp(p.y - p.from_y, -100_000, 100_000) * 1_000_000 / long
 }
 
 /// What a touchpad's fingers are doing, from the first contact until the last one lifts.
@@ -108,6 +144,8 @@ priv struct Pad {
     busy: bool = false
     /// Thousandths of a pixel not yet passed on.
     rest_x: i64 = 0, rest_y: i64 = 0
+    /// How far two fingers have scrolled.
+    sum: i64 = 0
     /// A scroll was reported, so its end must be too.
     owes_end: bool = false
 }
@@ -194,13 +232,17 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     }
     d.moved = false
     // Not when another finger takes over: that jump is no movement.
-    if d.down && (s.x, s.y) != was && !(d.ends && d.starts) { out.push(.Move { x: s.x, y: s.y }) }
+    if d.down && (s.x, s.y) != was && !(d.ends && d.starts) {
+        out.push(.Move { x: s.x, y: s.y })
+        d.pace.to(d.time, s.y)
+    }
     if d.wheel != 0 { out.push(.Wheel { x: s.x, y: s.y, steps: d.wheel }) }
     d.wheel = 0
     // A finger replaced within one packet ends before it starts; a tap within one starts first.
     if d.ends && d.down { d.lift(s, mut out); d.ends = false }
     if d.starts && !d.down {
         out.push(.Down { x: s.x, y: s.y })
+        d.pace = Pace.start(d.time, s.y)
         d.down = true
     }
     if d.ends && d.down { d.lift(s, mut out) }
@@ -235,7 +277,7 @@ priv fn Decoder.stroke(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     if pressed || d.time.saturating_sub(p.began) > TAP { p.busy = true }
     if count > 1 {
         p.busy = true
-        if !pressed { p.scrolls = true }
+        if !pressed && !p.scrolls { p.scrolls = true; d.pace = Pace.start(d.time, 0) }
     }
     if same_fingers && count > 0 {
         p.travel = std.num.min(p.travel.saturating_add(dx.abs() + dy.abs()), STILL + 1)
@@ -245,7 +287,7 @@ priv fn Decoder.stroke(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
             if count == 2 { p.rest_y += std.num.clamp(dy, -200_000, 200_000) * 10 }
             let by = p.rest_y / 1000
             p.rest_y -= by * 1000
-            if by != 0 { out.push(.Scroll { x: s.x, y: s.y, by }); p.owes_end = true }
+            if by != 0 { p.sum += by; d.pace.to(d.time, p.sum); out.push(.Scroll { x: s.x, y: s.y, by }); p.owes_end = true }
         } else if p.busy {
             // From 6 pixels a millimetre when slow to 18 at 200 mm/s.
             let speed = std.num.min(std.num.max(dx.abs(), dy.abs()) * 1000 / since, 200)
@@ -260,6 +302,7 @@ priv fn Decoder.stroke(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     }
     // The scroll ends with the first of its fingers, which is when they let go.
     if p.owes_end && count < 2 {
+        d.let_go_at(mut out)
         out.push(.Scroll { x: s.x, y: s.y, by: 0 })
         p.owes_end = false
     }
@@ -275,7 +318,13 @@ priv fn Decoder.stroke(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     d.pad = p
 }
 
+priv fn Decoder.let_go_at(d: Decoder, mut out: Vec<Event>) {
+    let speed = d.pace.speed(d.time)
+    if speed != 0 { out.push(.Flick { speed }) }
+}
+
 priv fn Decoder.lift(mut d: Decoder, s: Seat, mut out: Vec<Event>) {
+    d.let_go_at(mut out)
     out.push(.Up { x: s.x, y: s.y })
     d.down = false
 }

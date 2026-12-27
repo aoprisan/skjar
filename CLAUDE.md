@@ -27,7 +27,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/damage.blood` | The changed parts: a few boxes that never overlap. Pure |
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, spell events for headless runs |
-| `skjar/ui.blood` | Diff, damage, focus, glides, rolling lists, and what each widget does with an event |
+| `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
 | `apps/hwtest/work.blood` | The processor, memory and disk tests, in slices of about 20 ms |
@@ -56,5 +56,6 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 14. After a change to `apps/hwtest`, run `python3 tools/qemu.py hwtest`, and after one to `tools/iso.py`, build the ISO and run its `test`.
 15. **A glide's value is fixed by `show`**, not by `paint`, so that all parts of a frame agree. Without a time, everything jumps: goldens and headless runs rely on it.
 16. The panel's coordinates exist only in `Scanout.present` and `Decoder.flush`. Everything else is upright.
-17. **A list has two offsets**: `at` is what is on screen, and what a tap means; `goal` is where it is going. `step_roll` brings one to the other; under a finger, `scroll_to` sets both.
+17. **A list or scroll area has two offsets**: `at` is what is on screen, and what a tap means; `goal` is where it is going. `step_roll` brings one to the other; under a finger, `scroll_to` sets both.
 18. A made-up HID device in `tools/qemu.py` must report a lifting finger once more, without its tip. The kernel ignores one that just vanishes.
+19. **`Node.rect` is where a node is, `Node.seen` the part in view.** Hits, damage and clips use `seen`; both are screen positions, already scrolled by `show`.

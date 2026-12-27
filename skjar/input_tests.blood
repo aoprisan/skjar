@@ -154,6 +154,7 @@ test "fuzz: any records keep the pointer on the screen and pair every press with
         let rolling = false
         for e in out {
             match e {
+                .Flick { speed } => if speed.abs() > 100_000 * 200 { good = false }
                 .Scroll { by, .. } => { if by == 0 && !rolling { good = false }; rolling = by != 0 }
                 // A press may go unanswered (lost records) but no release comes from nowhere.
                 .Down { x, y } => { if x < 0 || y < 0 || x >= s.w || y >= s.h { good = false }; down = true }
@@ -246,7 +247,8 @@ test "touchpad: two fingers scroll without moving the pointer, and say when they
     let _ = at_ms(mut d, mut s, 0, [(3, 0x2f, 0), (3, 0x39, 1), (3, 0x35, 100), (3, 0x36, 300)])
     let _ = at_ms(mut d, mut s, 10, [(3, 0x2f, 1), (3, 0x39, 2), (3, 0x35, 400), (3, 0x36, 300)])
     assert at_ms(mut d, mut s, 20, [(3, 0x2f, 0), (3, 0x36, 280), (3, 0x2f, 1), (3, 0x36, 279)]) == [Event.Scroll { x: 500, y: 500, by: -21 }]
-    assert at_ms(mut d, mut s, 30, [(3, 0x39, -1)]) == [Event.Scroll { x: 500, y: 500, by: 0 }]
+    // 2.1 mm in 20 ms.
+    assert at_ms(mut d, mut s, 30, [(3, 0x39, -1)]) == [Event.Flick { speed: -1050 }, .Scroll { x: 500, y: 500, by: 0 }]
     // The finger that is still there does nothing more.
     assert at_ms(mut d, mut s, 40, [(3, 0x2f, 0), (3, 0x35, 900)]).is_empty()
     assert at_ms(mut d, mut s, 50, [(3, 0x39, -1)]).is_empty()
@@ -265,4 +267,21 @@ test "touchpad: pressing it with one finger and moving another drags" {
 test "records carry their time" {
     let raw = [2u8, 0, 0, 0, 0, 0, 0, 0, 5, 1, 0, 0, 0, 0, 0, 0, 3, 0, 0x35, 0, 9, 0, 0, 0]
     assert records(raw) == [InputEvent { sec: 2, usec: 261, kind: 3, code: 0x35, value: 9 }]
+}
+
+test "a finger's speed is what it was just before it lifted, and none after a rest" {
+    // How long it is held first, and how long it rests at the end.
+    for (hold, rest) in [(10i64, 0i64), (900, 10), (10, 100), (900, 300)] {
+        let d = device(.Touch)
+        let s = Seat.new(1001, 1001)
+        let _ = at_ms(mut d, mut s, 0, [(3, 0x39, 1), (3, 0x35, 40), (3, 0x36, 500)])
+        for i in 1i64..13 { let _ = at_ms(mut d, mut s, hold + 10 * i, [(3, 0x36, 500 + 20 * i.to_i32())]) }
+        let out = at_ms(mut d, mut s, hold + 120 + rest, [(3, 0x39, -1)])
+        if rest > 60 { assert out == [Event.Up { x: 40, y: 740 }] } else {
+            assert out.len() == 2 && out[1] == Event.Up { x: 40, y: 740 }
+            let .Flick { speed } = out[0] else { assert false; return }
+            // Moved at 2000 pixels a second.
+            assert speed > 1500 && speed < 2100
+        }
+    }
 }

@@ -28,7 +28,7 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
     let focus = find_node(u, u.focus)
     for i in 0..u.shown.nodes.len() {
         let r = u.shown.nodes[i].rect
-        u.surface.clip = r.clip(damage)
+        u.surface.clip = u.shown.nodes[i].seen.clip(damage)
         if u.surface.clip.is_empty() { continue }
         let look = u.shown.nodes[i].look
         let t = u.theme
@@ -36,6 +36,10 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
         match u.shown.nodes[i].kind {
             .Col => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
             .Row => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+            .Scroll => {
+                if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
+                u.paint_bar(i)
+            }
             .Label => { let _ = u.surface.text(u.font, r.x, r.y, u.font.cut(u.shown.nodes[i].text, r.w), t.text) }
             .Text => {
                 let y = r.y
@@ -110,11 +114,14 @@ priv fn Ui.paint_list<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) 
         u.surface.clip = was.clip(inner)
         k += 1
     }
-    if bar_of(u, i) is .Some(bar) {
-        let held = u.on_bar && find_node(u, u.pressed) == .Some(i)
-        u.surface.fill_round(bar, 2, if held { u.theme.accent } else { u.theme.text })
-    }
+    u.paint_bar(i)
     u.surface.clip = was
+}
+
+priv fn Ui.paint_bar<Msg>(mut u: Ui<Msg>, i: u64) {
+    let .Some(bar) = bar_of(u, i) else { return }
+    let held = u.on_bar && find_node(u, u.held) == .Some(i)
+    u.surface.fill_round(bar, 2, if held { u.theme.accent } else { u.theme.text })
 }
 
 priv fn Ui.paint_input<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {

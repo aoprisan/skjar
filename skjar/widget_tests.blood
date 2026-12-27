@@ -2,15 +2,25 @@ namespace skjar
 
 @derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go }
 
-@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false }
+@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false }
 
 priv const ROWS: [str; 20] = [
     "Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"
     "Row 10", "Row 11", "Row 12", "Row 13", "Row 14", "Row 15", "Row 16", "Row 17", "Row 18", "Row 19"
 ]
 
+/// `tall` puts it all into a scroll area that is too low, in another one that is, too.
 priv fn form(s: Form, mut v: View<Said>) {
-    v.col("root", Box { pad: 10, gap: 8 }) { mut v =>
+    if !s.tall { v.col("root", Box { pad: 10, gap: 8 }) { mut v => parts(s, mut v) }; return }
+    v.scroll("outer", Box { pad: 10, gap: 8 }) { mut v =>
+        v.text("head", "A page that is far too long for the screen, with another in it")
+        v.scroll("inner", Box { w: .Fill, h: .Px { n: 220 }, pad: 6, gap: 8, bg: .Some(0x222733) }) { mut v => parts(s, mut v) }
+        for i in 0u64..6 { v.check("late/$i", "Further down $i", false, .Go) }
+    }
+}
+
+priv fn parts(s: Form, mut v: View<Said>) {
+    v.col("parts", Box { w: .Fill, gap: 8 }) { mut v =>
         v.slider("slider", .Px { n: 224 }, s.v, 100, { to => .Slid { to } })
         v.progress("bar", .Fill, s.v, 100)
         v.list("list", .Fill, .Px { n: 120 }, ROWS[0..s.rows], s.chosen, { at => .Chose { at } })
@@ -233,14 +243,16 @@ test "after any events, partial repaints equal one full repaint" {
         ]
         verify.property(seed: 4, trials: 40) { mut t =>
             let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
-            let s = Form {}
+            let tall = t.uint_span(0, 1) == 1
+            let s = Form { tall }
             let now: Option<u64> = .None
             for _ in 0..25 {
                 // Sometimes several events come before a frame.
                 for _ in 0..t.uint_span(1, 3) {
                     let x = t.uint_span(0, 260).to_i64()
                     let y = t.uint_span(0, 380).to_i64()
-                    let e: Event = match t.uint_span(0, 6) {
+                    let e: Event = match t.uint_span(0, 7) {
+                        7 => .Flick { speed: t.uint_span(0, 4000).to_i64() - 2000 }
                         6 => .Scroll { x, y, by: t.uint_span(0, 2).to_i64() * 9 - 9 }
                         0 => .Down { x, y }
                         1 => .Move { x, y }
@@ -249,7 +261,7 @@ test "after any events, partial repaints equal one full repaint" {
                         4 => .Char { c: t.uint_span(32, 126).to_u32(), again: false }
                         _ => keys[t.uint_span(0, 13)]
                     }
-                    if u.event(e) is .Some(m) { apply(mut s, m) }
+                    if u.event(e) is .Some(m) { apply(mut s, m); s.tall = tall }
                 }
                 // Mostly in the middle of a glide.
                 now = if t.uint_span(0, 5) == 0 { .None } else { .Some((now ?? 0) + t.uint_span(0, 120) * MS) }
@@ -293,6 +305,7 @@ test "goldens" {
         if !golden("checks", ["tab"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.checks("a", ["Focused", "Off", "On"], [true, false, true], { at => .Ticked { at } }) } })? { bad.push("checks") }
         if !golden("groups", [], { mut v => v.col("r", Box { pad: 10, gap: 10 }) { mut v => v.row("a", Box { w: .Fill, h: .Fill, bg: .Some(0x222733), radius: 12, pad: 8, gap: 8 }) { mut v => v.col("b", Box { w: .Fill, h: .Fill, bg: .Some(0x4c8dff) }) { _ => }; v.col("c", Box { w: .Fill, h: .Px { n: 20 }, bg: .Some(0x4c8dff) }) { _ => } }; v.row("d", Box { w: .Px { n: 60 }, h: .Px { n: 30 }, bg: .Some(0x3a404e), radius: 15 }) { _ => } } })? { bad.push("groups") }
         if !golden("text", [], wordy)? { bad.push("text") }
+        if !golden("scroll", ["tab", "tab"], page)? { bad.push("scroll") }
         assert bad == Vec<str>.new()
     }
 }
@@ -455,8 +468,8 @@ test "list: the wheel glides, and a tap on its way means the row that is seen" {
     }
 }
 
-/// Moves up by 100 pixels in 100 ms and lifts after `pause` ms. Returns the time then.
-priv fn flick(mut u: Ui<Said>, s: Form, x: i64, y: i64, pause: u64) -> u64 {
+/// Moves up by 100 pixels in 100 ms, and lifts then or after a rest. Returns the time.
+priv fn flick(mut u: Ui<Said>, s: Form, x: i64, y: i64, rests: bool) -> u64 {
     let t = 1000 * MS
     let _ = u.event(.Down { x, y })
     let _ = show_form(mut u, s, .Some(t))
@@ -465,7 +478,7 @@ priv fn flick(mut u: Ui<Said>, s: Form, x: i64, y: i64, pause: u64) -> u64 {
         let _ = u.event(.Move { x, y: y - 10 * k })
         let _ = show_form(mut u, s, .Some(t))
     }
-    t += pause * MS
+    if !rests { let _ = u.event(.Flick { speed: -1000 }) }
     let _ = u.event(.Up { x, y: y - 100 })
     let _ = show_form(mut u, s, .Some(t))
     t
@@ -474,24 +487,24 @@ priv fn flick(mut u: Ui<Said>, s: Form, x: i64, y: i64, pause: u64) -> u64 {
 test "list: a flick rolls on and ends by itself, a finger that stopped first doesn't, a press stops it" {
     provide { std.sys.SystemFs } {
         let s = Form {}
-        for pause in [10u64, 200] {
+        for rests in [false, true] {
             let u = form_ui()?
             let .Some(i) = find_node(u, .Some("list")) else { assert false; return }
             let r = u.shown.nodes[i].rect
             let (x, y) = (r.x + 20, r.y + r.h - EDGE - 10)
-            let t = flick(mut u, s, x, y, pause)
-            assert u.is_moving() == (pause == 10)
+            let t = flick(mut u, s, x, y, rests)
+            assert u.is_moving() == !rests
             let (_, end) = rest_form(mut u, s, t)
-            // 1000 pixels a second, or a little less, for 0.325 s; or as far as the list goes.
+            // 1000 pixels a second for 0.325 s; or as far as the list goes.
             let far = scroll_of(u, i)
-            if pause == 10 { assert far == scroll_end(u, i) || (far > 380 && far < 430) } else { assert far == 100 }
+            if !rests { assert far == std.num.min(scroll_end(u, i), 425) } else { assert far == 100 }
             assert end - t < 3000 * MS
         }
         let u = form_ui()?
         let .Some(i) = find_node(u, .Some("list")) else { assert false; return }
         let r = u.shown.nodes[i].rect
         let (x, y) = (r.x + 20, r.y + r.h - EDGE - 10)
-        let t = flick(mut u, s, x, y, 10)
+        let t = flick(mut u, s, x, y, false)
         let _ = show_form(mut u, s, .Some(t + 32 * MS))
         let at = scroll_of(u, i)
         let _ = u.event(.Down { x, y })
@@ -518,5 +531,116 @@ test "list: the scroll bar goes with the finger to both ends and selects nothing
         s.rows = 2
         let _ = show_form(mut u, s)
         assert act_out(mut u, mut s, ["$x,${r.y + EDGE + 3}"]) == [.Chose { at: 0 }]
+    }
+}
+
+/// Five buttons of 44 pixels with gaps of 6, in 140: 264 pixels of content with the padding.
+priv fn page(mut v: View<Said>) {
+    v.scroll("page", Box { pad: 10, gap: 6 }) { mut v =>
+        for i in 0u64..5 { v.tile("b$i", .Fill, .Fit, "Button $i", .Ticked { at: i }) }
+    }
+}
+
+priv fn page_ui() -> Ui<Said> needs { std.sys.Fs } fails { std.sys.IoError, FontError } {
+    let u = Ui.new<Said>(220, 140, inter()?)
+    show_bare(mut u, page)
+    u
+}
+
+/// Plays `words` on the page and returns every message.
+priv fn turn_page(mut u: Ui<Said>, words: [str]) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for w in words {
+        for e in events_of(w) ?? [] { if u.event(e) is .Some(m) { out.push(move m) } }
+        show_bare(mut u, page)
+    }
+    out
+}
+
+test "scroll area: a drag from a button moves the page and presses nothing; a tap means what is seen" {
+    provide { std.sys.SystemFs } {
+        let u = page_ui()?
+        let high = u.font.height() + 24
+        let end = 5 * high + 4 * 6 + 20 - 140
+        assert scroll_end(u, 0) == end
+        assert turn_page(mut u, ["50,20"]) == [.Ticked { at: 0 }]
+        assert turn_page(mut u, ["drag:50,120,50,${120 - high - 6}"]).is_empty()
+        assert turn_page(mut u, ["50,20"]) == [.Ticked { at: 1 }]
+        assert turn_page(mut u, ["wheel:50,20,-99"]).is_empty()
+        assert scroll_of(u, 0) == end
+        assert turn_page(mut u, ["50,120"]) == [.Ticked { at: 4 }]
+        // By its bar, back to the top.
+        assert turn_page(mut u, ["drag:216,130,216,0"]).is_empty()
+        assert scroll_of(u, 0) == 0
+        assert turn_page(mut u, ["scroll:50,20,-30", "end", "home", "pagedown", "up"]).is_empty()
+    }
+}
+
+test "scroll area: tab brings each button into view, whole" {
+    provide { std.sys.SystemFs } {
+        let u = page_ui()?
+        for way in ["tab", "backtab"] {
+            for _ in 0..7 {
+                let _ = turn_page(mut u, [way.clone()])
+                let .Some(i) = find_node(u, u.focus) else { assert false; return }
+                assert u.shown.nodes[i].seen == u.shown.nodes[i].rect
+            }
+        }
+    }
+}
+
+test "scroll area: without need there is no bar, and nothing out of view can be tapped" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(220, 400, inter()?)
+        show_bare(mut u, page)
+        assert scroll_end(u, 0) == 0
+        let .Some(wide) = u.rect_of("b0") else { assert false; return }
+        assert wide.w == 200
+        assert turn_page(mut u, ["drag:50,120,50,20"]).is_empty()
+        // Lower again: narrower, and what is below the edge stays out of reach.
+        u.resize(220, 140)
+        show_bare(mut u, page)
+        let .Some(less) = u.rect_of("b0") else { assert false; return }
+        assert less.w == 200 - BAR
+        assert hit(u.shown, 50, 150).is_none()
+    }
+}
+
+test "a list at its end leaves the wheel to the page around it, and tab works through both" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form { tall: true }
+        let _ = show_form(mut u, s)
+        let (Option.Some(o), Option.Some(i), Option.Some(l)) = (find_node(u, .Some("outer")), find_node(u, .Some("inner")), find_node(u, .Some("list"))) else { assert false; return }
+        assert scroll_end(u, o) > 0 && scroll_end(u, i) > 0
+        let at = u.shown.nodes[l].seen
+        let word = "wheel:${at.x + 9},${at.y + 9},-99"
+        assert act_out(mut u, mut s, [word.clone()]).is_empty()
+        assert (scroll_of(u, l) == scroll_end(u, l), scroll_of(u, i), scroll_of(u, o)) == (true, 0, 0)
+        assert act_out(mut u, mut s, [word.clone()]).is_empty()
+        assert scroll_of(u, i) == scroll_end(u, i) && scroll_of(u, o) == 0
+        for _ in 0..12 {
+            assert act_out(mut u, mut s, ["tab"]).is_empty()
+            let .Some(f) = find_node(u, u.focus) else { assert false; return }
+            // The slider is wider than the room it has here.
+            assert u.shown.nodes[f].seen.h == u.shown.nodes[f].rect.h
+        }
+    }
+}
+
+test "scroll area: a flick rolls on, and a press only stops it" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(260, 100, inter()?)
+        let s = Form { tall: true }
+        let _ = show_form(mut u, s)
+        let t = flick(mut u, s, 30, 50, false)
+        assert u.is_moving()
+        let _ = show_form(mut u, s, .Some(t + 48 * MS))
+        let at = scroll_of(u, 0)
+        assert at > 100
+        let _ = u.event(.Down { x: 30, y: 50 })
+        assert u.event(.Up { x: 30, y: 50 }) == .None
+        let _ = show_form(mut u, s, .Some(t + 64 * MS))
+        assert scroll_of(u, 0) == at && !u.is_moving()
     }
 }
