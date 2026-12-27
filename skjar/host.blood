@@ -100,9 +100,10 @@ fn Hold.hear(mut h: Hold, events: [Event], now: u64) -> Option<u64> {
 priv const FRAME: u64 = 16_666_667
 
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
-/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `hold:X,Y` for one
-/// that stays for half a second and `slide:X,Y` for where it goes and lifts then, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, `zoom:STEPS`, and
-/// `type:TEXT`.
+/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `hold:X,Y` for one that stays for half a
+/// second and `slide:X,Y` for where it goes and lifts then, `double:X,Y`, `drag:X,Y,X,Y`,
+/// `wheel:X,Y,STEPS`, `zoom:STEPS`, `type:TEXT`, `all`, `cut`, `copy`, `paste`, and `select:KEY` for a key
+/// with Shift.
 pub fn events_of(word: str) -> Option<Vec<Event>> {
     let at = word.find(":") catch { std.NotFound { .. } => word.len() }
     let rest = word[std.num.min(at + 1, word.len())..word.len()].clone()
@@ -116,7 +117,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         let n: Option<i64> = try std.num.parse_i64(rest)
         return if n is .Some(steps) { .Some([.Zoom { steps }]) } else { .None }
     }
-    if verb == "tap" || verb == "hold" || verb == "slide" || verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
+    if verb == "tap" || verb == "hold" || verb == "slide" || verb == "double" || verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
         let n: Vec<i64> = []
         let all = true
         for part in (if at == word.len() { word.clone() } else { rest }).split(",") {
@@ -126,6 +127,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         if verb == "drag" && n.len() == 4 && all {
             return .Some([.Down { x: n[0], y: n[1] }, .Move { x: n[2], y: n[3] }, .Up { x: n[2], y: n[3] }])
         }
+        if verb == "double" && n.len() == 2 && all { return .Some([.Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }, .Twice, .Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
         if verb == "tap" && n.len() == 2 && all { return .Some([.Finger, .Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
         if verb == "hold" && n.len() == 2 && all { return .Some([.Finger, .Down { x: n[0], y: n[1] }, .Held { ms: 500 }]) }
         if verb == "slide" && n.len() == 2 && all { return .Some([.Move { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
@@ -135,7 +137,17 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         }
         if at == word.len() && n.len() == 2 && all { return .Some([.Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
     }
+    if verb == "select" && at < word.len() {
+        let made = events_of(rest) ?? []
+        return if made.len() == 1 && made[0] is .Key { key } { .Some([.Select { key }]) } else { .None }
+    }
     let one: Event = match word {
+        "all" => .Edit { edit: .All }
+        "cut" => .Edit { edit: .Cut }
+        "copy" => .Edit { edit: .Copy }
+        "paste" => .Edit { edit: .Paste }
+        "wordleft" => .Key { key: .WordLeft }
+        "wordright" => .Key { key: .WordRight }
         "tab" => .Tab
         "backtab" => .BackTab
         "enter" => .Activate

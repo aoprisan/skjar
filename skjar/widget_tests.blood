@@ -278,7 +278,11 @@ test "after any events, partial repaints equal one full repaint" {
                 for _ in 0..t.uint_span(1, 3) {
                     let x = t.uint_span(0, 260).to_i64()
                     let y = t.uint_span(0, 380).to_i64()
-                    let e: Event = match t.uint_span(0, 14) {
+                    let e: Event = match t.uint_span(0, 18) {
+                        15 => .Edit { edit: EDIT[t.uint_span(0, 3)] }
+                        16 => .Select { key: GO[t.uint_span(0, 5)] }
+                        17 => .Key { key: GO[t.uint_span(0, 5)] }
+                        18 => .Twice
                         14 => if t.uint_span(0, 3) == 0 { .Zoom { steps: t.uint_span(0, 4).to_i64() - 2 } } else { .Finger }
                         9 => .Also { x, y }
                         10 => .AlsoMove { x, y }
@@ -353,6 +357,8 @@ test "goldens" {
         if !golden("large", ["zoom:4", "tab", "tab"], { mut v => v.col("r", Box { pad: 10, gap: 8 }) { mut v => v.label("t", "At 200 percent", .Title); v.toggle("a", true, .Go); v.slider("s", .Fill, 30, 100, { to => .Slid { to } }); v.progress("p", .Fill, 60, 100); v.checks("c", ["On", "Off"], [true, false], { at => .Ticked { at } }); v.input("i", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 440, 480)? { bad.push("large") }
         if !golden("letters", ["tap:60,85", "hold:48,216"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.text("t", "Știință, învățământ, brânză; Ærø, Łódź, žluťoučký"); v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("letters") }
         if !golden("password", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.password("a", .Fill, "secret", { move to => .Wrote { to: move to } }); v.password("b", .Fill, "", { move to => .Wrote { to: move to } }, "Password") } })? { bad.push("password") }
+        if !golden("selection", ["double:60,35"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 220, 80)? { bad.push("selection") }
+        if !golden("edits", ["hold:80,35", "slide:80,35", "tap:120,256"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("edits") }
         assert bad == Vec<str>.new()
     }
 }

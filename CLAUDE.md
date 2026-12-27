@@ -67,3 +67,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 23. **Every size in pixels goes through `Face.px`**, except what a program gave: `View.grow` has already scaled that. At 100 percent `px` changes nothing, so a forgotten one shows only at another scale: look at `zoom:4` as well. A new font size goes into `Fonts.load`.
 24. **An input's text is drawn and measured with `Node.looks`**, never `text`: it may be a password. A character that some key types must be in every font: the "letters" test checks.
 25. The strip over a held key (`Board.fan`) covers part of the page, outside `Board.at`. Whatever closes the keyboard must damage both.
+26. **What is selected lies between `caret` and `anchor`.** Set both with `put_caret`, unless the selection should grow. `slid`, how far the text is shifted, belongs to `follow` alone.
+27. `Event.Twice` comes before the second `Down` of a double click, never before a finger's. A press that selects doesn't scroll, and its `Up` presses nothing.

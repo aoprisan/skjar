@@ -52,6 +52,8 @@ pub struct Seat {
     /// Ctrl-Alt-Fn asked for this console. Whoever acts on it clears it.
     pub vt: Option<u8> = .None
     priv mods: u8 = 0, priv caps: bool = false
+    /// The last press that wasn't a finger's: when, and where.
+    priv click: Option<(i64, i64, i64)> = .None
     /// How the picture is turned on the panel, which is what a touchscreen's positions are relative to.
     pub turn: Turn = .None
     /// Percent. The same movement of a hand moves the pointer this much more pixels.
@@ -68,6 +70,18 @@ priv fn Seat.held(s: Seat, either: u8) -> bool { s.mods & either != 0 }
 priv fn Seat.point(mut s: Seat, x: i64, y: i64) {
     s.x = std.num.clamp(x, 0, std.num.max(s.w - 1, 0))
     s.y = std.num.clamp(y, 0, std.num.max(s.h - 1, 0))
+}
+
+/// Two presses this close, in microseconds and in pixels at 100 percent, are a double click.
+priv const TWICE: i64 = 400_000
+priv const CLOSE: i64 = 4
+
+/// A press by a mouse or the like begins now. True if it is the second of two. A third is a first again.
+priv fn Seat.clicks_twice(mut s: Seat, time: i64) -> bool {
+    let near = CLOSE * s.scale / 100
+    let twice = s.click is .Some((was, x, y)) && time >= was && time.saturating_sub(was) <= TWICE && (s.x - x).abs() <= near && (s.y - y).abs() <= near
+    s.click = if twice { .None } else { .Some((time, s.x, s.y)) }
+    twice
 }
 
 /// Contacts tracked per device. More fingers than that are ignored.
@@ -260,7 +274,7 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     // A finger replaced within one packet ends before it starts; a tap within one starts first.
     if d.ends && d.down { d.lift(s, mut out); d.ends = false }
     if d.starts && !d.down {
-        if d.how == .Touch || d.how == .Panel { out.push(.Finger) }
+        if d.how == .Touch || d.how == .Panel { out.push(.Finger) } else if s.clicks_twice(d.time) { out.push(.Twice) }
         out.push(.Down { x: s.x, y: s.y })
         d.pace = Pace.start(d.time, s.y)
         d.down = true
@@ -393,6 +407,10 @@ priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
         // Plus, also without Shift or on the number pad, minus, and 0.
         let steps: Option<i64> = match code { 13 => .Some(1), 78 => .Some(1), 12 => .Some(-1), 74 => .Some(-1), 11 => .Some(0), _ => .None }
         if steps is .Some(n) { out.push(.Zoom { steps: n }) }
+        let edit: Option<Edit> = match code { 30 => .Some(.All), 45 => .Some(.Cut), 46 => .Some(.Copy), 47 => .Some(.Paste), _ => .None }
+        if edit is .Some(edit) { out.push(.Edit { edit }) }
+        let word: Option<Key> = match code { 105 => .Some(.WordLeft), 106 => .Some(.WordRight), 102 => .Some(.Home), 107 => .Some(.End), _ => .None }
+        if word is .Some(key) { out.push(if s.held(LSHIFT | RSHIFT) { .Select { key } } else { .Key { key } }) }
     }
     if s.held(RALT) && !s.held(LALT) && !ctrl {
         // As on a Romanian programmer's keyboard. A US keyboard leaves AltGr free.
@@ -406,8 +424,8 @@ priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
         107 => .Some(.End), 108 => .Some(.Down), 109 => .Some(.PageDown), 14 => .Some(.Backspace), 111 => .Some(.Delete)
         _ => .None
     }
-    if named is .Some(k) { out.push(.Key { key: k }); return }
     let shift = s.held(LSHIFT | RSHIFT)
+    if named is .Some(k) { out.push(if shift && k != .Backspace && k != .Delete { .Select { key: k } } else { .Key { key: k } }); return }
     match code {
         1 => if !again { out.push(.Escape) }
         15 => out.push(if shift { .BackTab } else { .Tab })

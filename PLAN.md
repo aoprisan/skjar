@@ -264,6 +264,27 @@ Limits:
 - Nothing wipes the password from memory, and a program that logs its messages logs it. The on-screen keyboard lights the key that is pressed.
 - There is no button to show the text.
 
+## Phase 14: select, cut, copy and paste. Done headless and in QEMU, not yet on hardware
+
+- Shift with Left, Right, Home and End selects in an input, a mouse drags over text, and a double click takes a word. Typing, Backspace, Delete and paste replace what is selected.
+- Ctrl with A, X, C and V, and Ctrl with Left and Right for whole words. Ctrl with letters did nothing before.
+- A finger that rests on an input for 0.4 s selects the word there, and may slide on to select more. When it lifts, the keyboard shows a page with Cut, Copy, Paste, All, arrows that repeat, and Select, which makes them select.
+- `Ui.clip` holds what was cut or copied. A program may read it or put text there. Pasted line breaks become spaces.
+- A password can be replaced but not copied, and a double click takes all of it, so that its words don't show.
+- Long text moves only when the caret would leave the box. Before, it moved with every step of the caret, so a dragged selection would have run away.
+- `Seat` finds the double click, by the kernel's clock: 0.4 s and 4 pixels at most. `Ui` still has none.
+- New headless words: `double:X,Y`, `select:KEY`, `all`, `cut`, `copy`, `paste`, `wordleft`, `wordright`.
+
+Headless: the random test plays all of these, too, and parts repaint exactly as in full. In QEMU 8.2, the lane `typing` does it by finger and keyboard, and `widgets` by tablet and Ctrl.
+
+Limits:
+
+- The clipboard is the program's own, and gone when it ends.
+- No undo.
+- While the mouse button is down beyond an end of the box, text moves on only when the mouse does.
+- The keys to edit come only by resting on the input: the other pages have no key for them.
+- A press with a mouse on an input no longer scrolls the page around it. A finger's does.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

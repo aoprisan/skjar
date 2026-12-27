@@ -109,7 +109,7 @@ priv fn Ui.paint_board<Msg>(mut u: Ui<Msg>, r: IRect, damage: IRect) {
         u.surface.clip = c.clip(damage)
         if u.surface.clip.is_empty() { continue }
         let plain = match caps[i].tap { .Type { .. } => t.off, _ => t.bg }
-        let lit = u.board.presses[0].over == .Some(i) || u.board.presses[1].over == .Some(i) || (caps[i].tap == .Shift && u.board.shift != .Off)
+        let lit = u.board.presses[0].over == .Some(i) || u.board.presses[1].over == .Some(i) || (caps[i].tap == .Shift && u.board.shift != .Off) || (caps[i].tap == .Mark && u.board.mark)
         u.surface.fill_round(inset(c, u.face.px(2)), u.face.px(6), if lit { t.accent } else { plain })
         let text = u.face.body.cut(caps[i].text, c.w - u.face.px(6))
         let _ = u.surface.text(u.face.body, c.x + (c.w - u.face.body.width(text)) / 2, c.y + (c.h - u.face.body.height()) / 2, text, t.text)
@@ -195,6 +195,11 @@ priv fn Ui.paint_input<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>)
     let caret = u.face.body.width(u.shown.nodes[i].looks(if ring.is_some() { u.caret } else { 0 }))
     let was = u.surface.clip
     u.surface.clip = was.clip(IRect { x: r.x + pad, y: r.y, w: r.w - 2 * pad, h: r.h })
+    if ring.is_some() {
+        let (a, b) = u.selected()
+        let from = u.face.body.width(u.shown.nodes[i].looks(a))
+        u.surface.fill_rect(IRect { x: x + from, y, w: u.face.body.width(u.shown.nodes[i].looks(b)) - from, h: u.face.body.height() }, u.theme.chosen)
+    }
     let text = u.shown.nodes[i].looks(u.shown.nodes[i].text.len())
     if text.is_empty() {
         for hint in u.shown.nodes[i].items { let _ = u.surface.text(u.face.body, x, y, u.face.body.cut(hint, r.w - 2 * pad), blend(u.theme.field, u.theme.text, 128)) }

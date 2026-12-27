@@ -8,6 +8,8 @@ namespace skjar
     Down { x: i64, y: i64 }
     /// The `Down` that comes next is a finger's on the screen, not a mouse's.
     Finger
+    /// The `Down` that comes next is the second of a double click.
+    Twice
     /// Only while pressed.
     Move { x: i64, y: i64 }
     Up { x: i64, y: i64 }
@@ -38,15 +40,23 @@ namespace skjar
     /// A typed character. `again` when the key is being held. Space also activates.
     Char { c: u32, again: bool }
     Key { key: Key }
+    /// The same with Shift: in an input it moves only one end of what is selected.
+    Select { key: Key }
+    /// Ctrl with A, X, C or V.
+    Edit { edit: Edit }
 }
 
-@derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete }
+@derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, WordLeft, WordRight }
+
+@derive(Copy, Eq, Show) pub enum Edit { All, Cut, Copy, Paste }
 
 @derive(Copy, Eq, Show) pub struct Theme {
     pub bg: u32 = 0x14171f, pub text: u32 = 0xe6e9f0, pub accent: u32 = 0x4c8dff
     pub off: u32 = 0x3a404e, pub ring: u32 = 0xffffff, pub field: u32 = 0x2b3140
     /// Behind what a dialog holds.
     pub panel: u32 = 0x222733
+    /// Behind selected text.
+    pub chosen: u32 = 0x36599e
 }
 
 pub struct Ui<Msg> {
@@ -78,8 +88,16 @@ pub struct Ui<Msg> {
     priv flung: i64
     /// Byte offset in the focused input's text.
     priv caret: u64
-    /// The input's text and caret before the first edit since the last `show`.
-    priv before: Option<(str, u64)>
+    /// The other end of what is selected in it, or the same place.
+    priv anchor: u64
+    /// How many pixels of that text are hidden on the left.
+    priv slid: i64
+    /// The press selects text. `on_word`: it began by selecting a word, and hasn't moved yet.
+    priv selecting: bool, priv on_word: bool
+    /// What was cut or copied last. A program may read it, or put its own text here.
+    pub clip: str
+    /// The input's text, caret and anchor before the first edit since the last `show`.
+    priv before: Option<(str, u64, u64)>
     /// Damage from events, painted by the next `show`.
     priv stale: Damage
     /// Toggles and progress bars on their way to a new value.
@@ -122,7 +140,7 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move fonts: Fonts) -> Ui<Msg> {
         surface: move surface, theme: Theme {}, fonts: move fonts, face: move face, wanted: 100, given: 100, on_screen_keys: true, board: Board {}, finger: false, touched: false, down: false
         shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
-        swiped: .None, thrown: .None, flung: 0, caret: 0, before: .None, stale: move stale, glides: Map.new()
+        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, slid: 0, selecting: false, on_word: false, clip: "", before: .None, stale: move stale, glides: Map.new()
         dropped: .None, mark: -1, opened: false, marked: false, layers: [], notes: Map.new(), outside: false
     }
 }
@@ -207,7 +225,7 @@ priv fn Ui.settle<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, now: Option<u64>) {
     }
     if back is .Some(b) {
         u.focus = b.0.clone()
-        u.caret = b.1
+        u.put_caret(b.1)
         u.before = .None
     }
     for d in dialogs {
@@ -222,7 +240,7 @@ priv fn Ui.settle<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, now: Option<u64>) {
         for i in d..v.nodes[d].end {
             if !had || !v.nodes[i].is_stop() || u.focus.is_some() { continue }
             u.focus = .Some(v.nodes[i].key.clone())
-            u.caret = v.nodes[i].text.len()
+            u.put_caret(v.nodes[i].text.len())
         }
         // A press under way was meant for what is below now.
         u.cancel()
@@ -340,6 +358,7 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     damage = damage.clip(area)
     u.shown = move v
     if was != u.focus {
+        u.slid = 0
         for k in [was, u.focus.clone()] { if find_node(u, k) is .Some(i) { damage.add(u.shown.nodes[i].seen) } }
     }
     u.step_glides(now, mut damage)
@@ -349,8 +368,12 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     if find_node(u, u.focus) is .Some(i) {
         let n = u.shown.nodes[i].text.len()
         // An edit the program refused leaves the caret where it was.
-        if before is .Some(b) && b.0 == u.shown.nodes[i].text { u.caret = b.1 }
-        if u.shown.nodes[i].kind == .Input { u.caret = u.shown.nodes[i].text.floor_char_boundary(std.num.min(u.caret, n)) }
+        if before is .Some(b) && b.0 == u.shown.nodes[i].text { u.caret = b.1; u.anchor = b.2 }
+        if u.shown.nodes[i].kind == .Input {
+            u.caret = u.shown.nodes[i].text.floor_char_boundary(std.num.min(u.caret, n))
+            u.anchor = u.shown.nodes[i].text.floor_char_boundary(std.num.min(u.anchor, n))
+        }
+        if u.follow() { damage.add(u.shown.nodes[i].seen) }
     }
     // That changes nothing that isn't damaged already, since a shorter text is.
     u.stale = Damage.none()
@@ -445,8 +468,15 @@ priv fn hit<Msg>(u: Ui<Msg>, x: i64, y: i64) -> Option<u64> {
 /// Takes one event and returns the message it causes. Several may come before the next `show`, so
 /// widgets with a value change the shown one at once: each event builds on the one before.
 pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
+    let msg = u.handle(e)
+    if u.follow() && find_node(u, u.focus) is .Some(i) { u.touch(i) }
+    msg
+}
+
+priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
     match e {
         .Finger => { u.finger = true; .None }
+        .Twice => { u.on_word = true; .None }
         .Down { x, y } => {
             u.touched = std.mem.replace(mut u.finger, false)
             u.down = true
@@ -455,6 +485,7 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Move { x, y } => {
             if u.board.presses[0].on { u.key_under(0, x, y); return .None }
             if find_node(u, u.pressed) is .Some(i) && u.shown.nodes[i].kind == .Slider { return u.slide(i, u.value_at(i, x)) }
+            if u.selecting { u.stretch(x); return .None }
             let .Some(i) = find_node(u, u.held) else { return .None }
             if u.on_bar { u.pull_bar(i, y); return .None }
             let by = y - u.from.1
@@ -482,14 +513,21 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             if u.dragged && !u.on_bar { u.thrown = held }
             u.on_bar = false
             if u.dragged { return .None }
+            if std.mem.replace(mut u.selecting, false) {
+                u.on_word = false
+                if u.touched && u.on_screen_keys && find_node(u, was) is .Some(i) { u.open_edits(i) }
+                return .None
+            }
             // Only now, so that the page didn't move under this press.
             if u.board.open && hit(u, x, y) != find_node(u, u.focus) { u.unfocus() }
             let .Some(i) = hit(u, x, y) else { return .None }
             if !(was is .Some(k) && k == u.shown.nodes[i].key) { return .None }
             if u.shown.nodes[i].kind == .Input && u.waits() {
-                u.caret = u.caret_at(i, x)
+                let at = u.caret_at(i, x)
                 u.set_focus(i)
+                u.put_caret(at)
                 u.board.open = true
+                if u.board.page == EDITS { u.turn_page(0) }
                 u.board.fresh = true
             }
             if u.shown.nodes[i].kind == .List {
@@ -503,7 +541,7 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Also { x, y } => u.key_down(1, x, y)
         .AlsoMove { x, y } => { u.key_under(1, x, y); .None }
         .AlsoUp { x, y } => u.key_up(1, x, y)
-        .Held { ms } => u.key_held(ms)
+        .Held { ms } => if u.rests(ms) { .None } else { u.key_held(ms) }
         .Cancel => { u.cancel(); .None }
         .Wheel { x, y, steps } => {
             let by = std.num.clamp(steps, -1000, 1000) * -3 * row_height(u.face)
@@ -538,7 +576,7 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         .Char { c, again } => {
             if u.dropped.is_some() { return if c == 32 && !again { u.choose(u.mark) } else { .None } }
             let .Some(i) = find_node(u, u.focus) else { return .None }
-            if u.shown.nodes[i].kind == .Input { u.reveal(i); return u.replace(i, u.caret, u.caret, typed(c)) }
+            if u.shown.nodes[i].kind == .Input { u.reveal(i); return u.insert(i, typed(c)) }
             if c == 32 && !again { u.use_it(i) } else { .None }
         }
         .Key { key } => {
@@ -557,6 +595,20 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
                 _ => u.input_key(i, key)
             }
         }
+        .Select { key } => {
+            let i = find_node(u, u.focus)
+            let along = key == .Up || key == .Down || key == .PageUp || key == .PageDown
+            if u.dropped.is_some() || along || !(i is .Some(k) && u.shown.nodes[k].kind == .Input) { return u.handle(.Key { key }) }
+            u.reveal(i ?? 0)
+            u.move_caret(i ?? 0, key, true)
+            .None
+        }
+        .Edit { edit } => {
+            let .Some(i) = find_node(u, u.focus) else { return .None }
+            if u.dropped.is_some() || u.shown.nodes[i].kind != .Input { return .None }
+            u.reveal(i)
+            u.edit(i, edit)
+        }
         .Escape => u.leave()
     }
 }
@@ -571,7 +623,10 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     u.from = (x, y)
     u.dragged = false
     u.on_bar = false
+    u.selecting = false
     u.flung = 0
+    // Only an input has a use for the second of two clicks.
+    let twice = std.mem.replace(mut u.on_word, false)
     let typed = u.key_down(0, x, y)
     if u.board.presses[0].on { return move typed }
     if notice_at(u, x, y) is .Some(i) {
@@ -587,11 +642,13 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].kind == .Input && at != .Some(f) && !u.board.open {
         u.unfocus()
     }
-    let slider = at is .Some(i) && u.shown.nodes[i].kind == .Slider
+    // A finger scrolls the page from an input, too, but a mouse has a wheel for that.
+    let selects = at is .Some(i) && u.shown.nodes[i].kind == .Input && !u.touched && (!u.board.open || find_node(u, u.focus) == .Some(i))
+    let keeps = selects || (at is .Some(i) && u.shown.nodes[i].kind == .Slider)
     // One that still rolls comes first, whatever has come under the finger meanwhile.
     let rolling = free_at(u, x, y)
     let under = if rolling.is_some() { rolling } else { roller_at(u, x, y, 0) }
-    if under is .Some(i) && (rolling.is_some() || !slider || on_edge(u, i, x)) {
+    if under is .Some(i) && (rolling.is_some() || !keeps || on_edge(u, i, x)) {
         u.take_hold(i, x, y)
         // It was still rolling, or the press is on its bar: that is all this press is for.
         if u.dragged { return .None }
@@ -602,10 +659,14 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
         .Slider => u.slide(i, u.value_at(i, x))
         .Input => {
             // The page moves once a keyboard is up, and must not before the finger lifts.
-            if !u.waits() {
-                u.caret = u.caret_at(i, x)
+            if selects || !u.waits() {
+                let at = u.caret_at(i, x)
                 u.set_focus(i)
+                u.put_caret(at)
             }
+            u.selecting = selects
+            u.on_word = selects && twice
+            if u.on_word { u.select_word(i, x) }
             .None
         }
         _ => .None
@@ -618,6 +679,8 @@ priv fn Ui.cancel<Msg>(mut u: Ui<Msg>) {
     u.held = .None
     u.dragged = false
     u.on_bar = false
+    u.selecting = false
+    u.on_word = false
     u.finger = false
     u.down = false
     u.outside = false
@@ -685,6 +748,7 @@ priv fn Ui.unfocus<Msg>(mut u: Ui<Msg>) {
 
 priv fn Ui.set_focus<Msg>(mut u: Ui<Msg>, i: u64) {
     if find_node(u, u.focus) is .Some(was) { u.touch(was) }
+    if find_node(u, u.focus) != .Some(i) { u.slid = 0 }
     u.touch(i)
     u.focus = .Some(u.shown.nodes[i].key.clone())
 }
@@ -763,7 +827,7 @@ priv fn Ui.step_focus<Msg>(mut u: Ui<Msg>, forward: bool) {
         .None => if forward { 0 } else { n - 1 }
         .Some(j) => if forward { (j + 1) % n } else { (j + n - 1) % n }
     }
-    u.caret = u.shown.nodes[stops[to]].text.len()
+    u.put_caret(u.shown.nodes[stops[to]].text.len())
     u.set_focus(stops[to])
     u.reveal(stops[to])
 }
@@ -842,18 +906,19 @@ priv fn Ui.key_held<Msg: std.Clone>(mut u: Ui<Msg>, ms: u64) -> Option<Msg> {
             u.board.fan = .Some(Fan { which, key: k, cell: cap[k].cell, c })
             u.touch_fan()
         }
-        if cap[k].tap != .Back { continue }
+        let key: Key = match cap[k].tap { .Back => .Backspace, .Go { key } => key, _ => continue }
         u.board.presses[which].repeated = true
-        return u.rub_out()
+        return u.board_key(key)
     }
     .None
 }
 
-priv fn Ui.rub_out<Msg: std.Clone>(mut u: Ui<Msg>) -> Option<Msg> {
+priv fn Ui.board_key<Msg: std.Clone>(mut u: Ui<Msg>, key: Key) -> Option<Msg> {
     let .Some(i) = find_node(u, u.focus) else { return .None }
     if u.shown.nodes[i].kind != .Input { return .None }
     u.reveal(i)
-    u.input_key(i, .Backspace)
+    if key != .Backspace && u.board.mark { u.move_caret(i, key, true); return .None }
+    u.input_key(i, key)
 }
 
 /// Does what the key under a finger does, once: the rest of that press means nothing.
@@ -876,11 +941,19 @@ priv fn Ui.strike<Msg: std.Clone>(mut u: Ui<Msg>, which: u64) -> Option<Msg> {
         .Type { c } => {
             if u.board.page == 0 && u.board.shift == .Once && c > 64 { u.board.shift = .Off; u.stale.add(r) }
             u.reveal(i)
-            return u.replace(i, u.caret, u.caret, typed(c))
+            return u.insert(i, typed(c))
         }
-        .Back => return u.rub_out()
+        .Back => return u.board_key(.Backspace)
+        .Go { key } => return u.board_key(key)
+        .Do { edit } => {
+            // Whoever has cut something hardly wants the next arrow to select again.
+            if std.mem.replace(mut u.board.mark, false) { u.stale.add(r) }
+            u.reveal(i)
+            return u.edit(i, edit)
+        }
+        .Mark => u.board.mark = !u.board.mark
         .Shift => u.board.shift = match u.board.shift { .Off => .Once, .Once => .Lock, .Lock => .Off }
-        .Page { to } => u.board.page = to
+        .Page { to } => u.turn_page(to)
         .Done => u.board.open = false
     }
     u.stale.add(r)
@@ -1114,11 +1187,127 @@ priv fn Ui.list_key<Msg>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
 
 // Inputs
 
-/// How far the text is shifted left so that the caret, or its start, is in view.
+/// How far the text is shifted left.
 priv fn shift_of<Msg>(u: Ui<Msg>, i: u64) -> i64 {
-    if find_node(u, u.focus) != .Some(i) { return 0 }
-    let room = u.shown.nodes[i].rect.w - 2 * u.face.px(PAD)
-    std.num.max(u.face.body.width(u.shown.nodes[i].looks(u.caret)) + u.face.px(CARET) - room, 0)
+    if find_node(u, u.focus) == .Some(i) { u.slid } else { 0 }
+}
+
+/// Shifts the focused input's text no more than it takes to see the caret. True if that changed.
+priv fn Ui.follow<Msg>(mut u: Ui<Msg>) -> bool {
+    let to: i64 = 0
+    if find_node(u, u.focus) is .Some(i) && u.shown.nodes[i].kind == .Input {
+        let room = u.shown.nodes[i].rect.w - 2 * u.face.px(PAD) - u.face.px(CARET)
+        let at = u.face.body.width(u.shown.nodes[i].looks(u.caret))
+        let all = u.face.body.width(u.shown.nodes[i].looks(u.shown.nodes[i].text.len()))
+        to = std.num.max(std.num.min(u.slid, at), at - room)
+        to = std.num.max(std.num.min(to, all - room), 0)
+    }
+    std.mem.replace(mut u.slid, to) != to
+}
+
+priv fn Ui.put_caret<Msg>(mut u: Ui<Msg>, at: u64) { u.caret = at; u.anchor = at }
+
+/// The selected bytes of the focused input. Both ends are the caret if there are none.
+fn Ui.selected<Msg>(u: Ui<Msg>) -> (u64, u64) { (std.num.min(u.anchor, u.caret), std.num.max(u.anchor, u.caret)) }
+
+/// Of a word, of space, or of signs. All beyond ASCII count as letters, and so do all their bytes.
+priv fn class_of(b: u8) -> u8 {
+    match b {
+        32 => 0
+        c if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128 => 1
+        _ => 2
+    }
+}
+
+priv fn run_left(text: str, from: u64, class: u8) -> u64 {
+    let at = from
+    while at > 0 && class_of(text.byte(at - 1)) == class { at -= 1 }
+    at
+}
+
+priv fn run_right(text: str, from: u64, class: u8) -> u64 {
+    let at = from
+    while at < text.len() && class_of(text.byte(at)) == class { at += 1 }
+    at
+}
+
+/// The word, the spaces or the signs at `x`. Of a password all of it: where its words end is secret.
+priv fn Ui.select_word<Msg>(mut u: Ui<Msg>, i: u64, x: i64) {
+    let gap = u.caret_at(i, x)
+    let text = u.shown.nodes[i].text.clone()
+    let left = u.shown.nodes[i].rect.x + u.face.px(PAD) - shift_of(u, i) + u.face.body.width(u.shown.nodes[i].looks(gap))
+    u.touch(i)
+    if u.shown.nodes[i].on { u.anchor = 0; u.caret = text.len(); return }
+    u.put_caret(gap)
+    if text.is_empty() { return }
+    // What is under `x`, and not beside the nearest gap.
+    let class = class_of(text.byte(if gap > 0 && (x < left || gap == text.len()) { gap - 1 } else { gap }))
+    u.anchor = run_left(text, gap, class)
+    u.caret = run_right(text, gap, class)
+}
+
+/// The press moved to `x`, and one end of the selection goes with it.
+priv fn Ui.stretch<Msg>(mut u: Ui<Msg>, x: i64) {
+    let .Some(i) = find_node(u, u.pressed) else { return }
+    if find_node(u, u.focus) != .Some(i) || (u.on_word && (x - u.from.0).abs() <= u.face.px(SLOP)) { return }
+    u.on_word = false
+    let to = u.caret_at(i, x)
+    if to != u.caret { u.caret = to; u.touch(i) }
+}
+
+/// A finger that rests on an input selects a word. True if one does.
+priv fn Ui.rests<Msg>(mut u: Ui<Msg>, ms: u64) -> bool {
+    if !u.touched || u.dragged || ms < PATIENT || u.board.presses[0].on || u.board.presses[1].on { return false }
+    let .Some(i) = find_node(u, u.pressed) else { return false }
+    if u.shown.nodes[i].kind != .Input { return false }
+    if u.selecting { return true }
+    u.selecting = true
+    u.on_word = true
+    // From here on the finger doesn't scroll.
+    u.held = .None
+    // Another input than the keyboard is for has to wait: the page would move under the finger.
+    if !u.board.open || find_node(u, u.focus) == .Some(i) {
+        u.set_focus(i)
+        u.select_word(i, u.from.0)
+    }
+    true
+}
+
+/// The finger that rested on an input lifted: the keyboard offers to cut, copy and paste.
+priv fn Ui.open_edits<Msg>(mut u: Ui<Msg>, i: u64) {
+    if find_node(u, u.focus) != .Some(i) {
+        u.set_focus(i)
+        u.select_word(i, u.from.0)
+    }
+    u.board.open = true
+    u.board.fresh = true
+    u.turn_page(EDITS)
+}
+
+priv fn Ui.turn_page<Msg>(mut u: Ui<Msg>, to: u64) {
+    u.board.page = to
+    u.board.mark = false
+    if u.board.at is .Some(r) { u.stale.add(r) }
+}
+
+priv fn Ui.edit<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, edit: Edit) -> Option<Msg> {
+    let (a, b) = u.selected()
+    match edit {
+        .All => { u.anchor = 0; u.caret = u.shown.nodes[i].text.len(); u.touch(i); .None }
+        .Paste => {
+            if u.clip.is_empty() { return .None }
+            // An input is one line.
+            let line = ""
+            for c in u.clip.chars() { line.push(typed(if c < 32 || c == 127 { 32 } else { c })) }
+            u.insert(i, line)
+        }
+        _ => {
+            // A password never leaves its input.
+            if a == b || u.shown.nodes[i].on { return .None }
+            u.clip = u.shown.nodes[i].text[a..b].clone()
+            if edit == .Cut { u.insert(i, "") } else { .None }
+        }
+    }
 }
 
 priv const PAD: i64 = 10
@@ -1144,19 +1333,36 @@ priv fn typed(c: u32) -> str {
     s
 }
 
+/// Puts `new` in place of what is selected, or where the caret is.
+priv fn Ui.insert<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, new: str) -> Option<Msg> {
+    let (a, b) = u.selected()
+    u.replace(i, a, b, new)
+}
+
 /// Puts `new` in place of the bytes `a..b` and the caret after it.
 priv fn Ui.replace<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, a: u64, b: u64, new: str) -> Option<Msg> {
     if a == b && new.is_empty() { return .None }
     let old = u.shown.nodes[i].text.clone()
     let text = "${old[0..a]}$new${old[b..old.len()]}"
-    if u.before.is_none() { u.before = .Some((old.clone(), u.caret)) }
-    u.caret = a + new.len()
+    if u.before.is_none() { u.before = .Some((old.clone(), u.caret, u.anchor)) }
+    // Back to the same text is no edit that a program could refuse.
+    if u.before is .Some(was) && was.0 == text { u.before = .None }
+    u.put_caret(a + new.len())
     u.shown.nodes[i].text = text.clone()
     u.touch(i)
     match u.shown.nodes[i].act { .Edit { make } => .Some(make(move text)), _ => .None }
 }
 
 priv fn Ui.input_key<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
+    let (a, b) = u.selected()
+    if key != .Backspace && key != .Delete { u.move_caret(i, key, false); return .None }
+    if a != b { return u.replace(i, a, b, "") }
+    let (before, after) = u.beside(i)
+    if key == .Backspace { u.replace(i, before, a, "") } else { u.replace(i, a, after, "") }
+}
+
+/// The caret's place one character to the left, and to the right.
+priv fn Ui.beside<Msg>(u: Ui<Msg>, i: u64) -> (u64, u64) {
     let n = u.shown.nodes[i].text.len()
     let at = u.caret
     let before = if at == 0 { 0 } else { u.shown.nodes[i].text.floor_char_boundary(at - 1) }
@@ -1165,15 +1371,33 @@ priv fn Ui.input_key<Msg: std.Clone>(mut u: Ui<Msg>, i: u64, key: Key) -> Option
         after += 1
         if u.shown.nodes[i].text.is_char_boundary(after) { break }
     }
-    match key {
-        .Backspace => return u.replace(i, before, at, "")
-        .Delete => return u.replace(i, at, after, "")
-        .Left => u.caret = before
-        .Right => u.caret = after
-        .Home => u.caret = 0
-        .End => u.caret = n
-        _ => return .None
+    (before, after)
+}
+
+/// With `stretch` the other end of the selection stays. Without it nothing is selected afterwards.
+priv fn Ui.move_caret<Msg>(mut u: Ui<Msg>, i: u64, key: Key, stretch: bool) {
+    let (a, b) = u.selected()
+    let (before, after) = u.beside(i)
+    let leaves = a != b && !stretch
+    let secret = u.shown.nodes[i].on
+    let text = u.shown.nodes[i].text.clone()
+    let to = match key {
+        .Left => if leaves { a } else { before }
+        .Right => if leaves { b } else { after }
+        .Home => 0
+        .End => text.len()
+        .WordLeft => {
+            let from = run_left(text, u.caret, 0)
+            if secret || from == 0 { 0 } else { run_left(text, from, class_of(text.byte(from - 1))) }
+        }
+        .WordRight => {
+            let from = run_right(text, u.caret, 0)
+            if secret || from == text.len() { text.len() } else { run_right(text, from, class_of(text.byte(from))) }
+        }
+        _ => return
     }
-    if u.caret != at { u.touch(i) }
-    .None
+    if to == u.caret && !leaves { return }
+    u.caret = to
+    if !stretch { u.anchor = to }
+    u.touch(i)
 }

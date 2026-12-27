@@ -174,7 +174,7 @@ test "scale: a mouse and two fingers on a touchpad go further, without losing pa
 test "ctrl with plus, minus and 0 zooms, and types nothing" {
     let d = device(.None)
     let s = Seat.new(100, 100)
-    let out = play(mut d, mut s, [(1, 29, 1), (1, 13, 1), (1, 12, 1), (1, 78, 1), (1, 74, 1), (1, 11, 1), (1, 30, 1), (0, 0, 0)])
+    let out = play(mut d, mut s, [(1, 29, 1), (1, 13, 1), (1, 12, 1), (1, 78, 1), (1, 74, 1), (1, 11, 1), (1, 16, 1), (0, 0, 0)])
     assert out == [Event.Zoom { steps: 1 }, .Zoom { steps: -1 }, .Zoom { steps: 1 }, .Zoom { steps: -1 }, .Zoom { steps: 0 }].to_vec()
     assert play(mut d, mut s, [(1, 56, 1), (1, 13, 1), (0, 0, 0)]).is_empty()
     assert events_of("zoom:-2") == .Some([Event.Zoom { steps: -2 }]) && events_of("zoom:x") == .None && events_of("zoom") == .None
