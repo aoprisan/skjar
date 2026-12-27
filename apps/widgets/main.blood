@@ -31,7 +31,7 @@ fn draw(s: State, mut v: skjar.View<Msg>) {
             v.list("tests", .Fill, .Px { n: 180 }, TESTS, s.picked, { at => .Pick { at } })
             v.col("side", skjar.Box { w: .Fill, h: .Px { n: 180 }, pad: 16, gap: 14, radius: 12, bg: .Some(0x222733) }) { mut v =>
                 v.checks("options", OPTIONS, s.on, { at => .Flip { at } })
-                v.input("name", .Fill, s.name, { move to => .Name { to: move to } })
+                v.input("name", .Fill, s.name, { move to => .Name { to: move to } }, "Name")
             }
         }
         v.row("end", card) { mut v =>

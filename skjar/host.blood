@@ -100,7 +100,8 @@ fn Hold.hear(mut h: Hold, events: [Event], now: u64) -> Option<u64> {
 priv const FRAME: u64 = 16_666_667
 
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
-/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, `zoom:STEPS`, and
+/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `hold:X,Y` for one
+/// that stays for half a second and `slide:X,Y` for where it goes and lifts then, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, `zoom:STEPS`, and
 /// `type:TEXT`.
 pub fn events_of(word: str) -> Option<Vec<Event>> {
     let at = word.find(":") catch { std.NotFound { .. } => word.len() }
@@ -115,7 +116,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         let n: Option<i64> = try std.num.parse_i64(rest)
         return if n is .Some(steps) { .Some([.Zoom { steps }]) } else { .None }
     }
-    if verb == "tap" || verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
+    if verb == "tap" || verb == "hold" || verb == "slide" || verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
         let n: Vec<i64> = []
         let all = true
         for part in (if at == word.len() { word.clone() } else { rest }).split(",") {
@@ -126,6 +127,8 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
             return .Some([.Down { x: n[0], y: n[1] }, .Move { x: n[2], y: n[3] }, .Up { x: n[2], y: n[3] }])
         }
         if verb == "tap" && n.len() == 2 && all { return .Some([.Finger, .Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
+        if verb == "hold" && n.len() == 2 && all { return .Some([.Finger, .Down { x: n[0], y: n[1] }, .Held { ms: 500 }]) }
+        if verb == "slide" && n.len() == 2 && all { return .Some([.Move { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
         if verb == "wheel" && n.len() == 3 && all { return .Some([.Wheel { x: n[0], y: n[1], steps: n[2] }]) }
         if verb == "scroll" && n.len() == 3 && all {
             return .Some([.Scroll { x: n[0], y: n[1], by: n[2] }, .Scroll { x: n[0], y: n[1], by: 0 }])

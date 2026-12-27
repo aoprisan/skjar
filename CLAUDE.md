@@ -28,7 +28,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/damage.blood` | The changed parts: a few boxes that never overlap. Pure |
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, load the fonts, spell events for headless runs |
-| `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on. Pure |
+| `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on, and what holding one offers. Pure |
 | `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, pop-ups, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
@@ -65,3 +65,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 21. **A press may end in `Cancel`** instead of `Up`: whatever drops a device or its records must send it. What repeats while held relies on it.
 22. **A `Pop` node is a root of its own**, after the page's: walk up with `View.above`, never `parent` until 0. Whatever a pointer or Tab can reach starts at `top_of`.
 23. **Every size in pixels goes through `Face.px`**, except what a program gave: `View.grow` has already scaled that. At 100 percent `px` changes nothing, so a forgotten one shows only at another scale: look at `zoom:4` as well. A new font size goes into `Fonts.load`.
+24. **An input's text is drawn and measured with `Node.looks`**, never `text`: it may be a password. A character that some key types must be in every font: the "letters" test checks.
+25. The strip over a held key (`Board.fan`) covers part of the page, outside `Board.at`. Whatever closes the keyboard must damage both.

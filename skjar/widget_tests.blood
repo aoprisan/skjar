@@ -2,7 +2,7 @@ namespace skjar
 
 @derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go, Ask, No, Paced { at: u64 }, Did { at: u64 } }
 
-@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", speed: Option<u64> = .Some(1) }
+@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", secret: bool = false, hint: str = "", speed: Option<u64> = .Some(1) }
 
 priv const ROWS: [str; 20] = [
     "Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"
@@ -38,7 +38,8 @@ priv fn parts(s: Form, mut v: View<Said>) {
         v.list("list", .Fill, .Px { n: 120 }, ROWS[0..s.rows], s.chosen, { at => .Chose { at } })
         v.checks("checks", ["One", "Two"], s.on, { at => .Ticked { at } })
         if s.more { v.button("go", "Go", .Go) }
-        v.input("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } })
+        if s.secret { v.password("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
+        else { v.input("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
         if s.more { v.menu("do", .Fit, "More", ["Ask", "Second", "Third", "Fourth"], { at => .Did { at } }) }
     }
 }
@@ -316,8 +317,10 @@ test "after any events, partial repaints equal one full repaint" {
 priv fn golden(name: str, words: [str], draw: (mut View<Said>) -> (), w: u32 = 220, h: u32 = 140) -> bool needs { std.sys.Fs } fails { std.sys.IoError, FontError, image.Error } {
     let u = Ui.new<Said>(w.to_u64(), h.to_u64(), inter()?)
     show_bare(mut u, draw)
-    for word in words { for e in events_of(word) ?? [] { let _ = u.event(e) } }
-    show_bare(mut u, draw)
+    for word in words {
+        for e in events_of(word) ?? [] { let _ = u.event(e) }
+        show_bare(mut u, draw)
+    }
     let px = u.surface.to_rgba()
     let raw = std.sys.Fs.read("docs/golden/$name.png") catch { std.sys.IoError { .. } => [] }
     let same = match (try image.png_decode(raw, image.Caps {}, .Libpng)) { .Ok(old) => old.pixels == px, .Err(_) => false }
@@ -348,6 +351,8 @@ test "goldens" {
         if !golden("keys", ["tap:60,30"], { mut v => v.col("r", Box { pad: 20 }) { mut v => v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("keys") }
         if !golden("sizes", [], { mut v => sizes(.Title, mut v) })? { bad.push("sizes") }
         if !golden("large", ["zoom:4", "tab", "tab"], { mut v => v.col("r", Box { pad: 10, gap: 8 }) { mut v => v.label("t", "At 200 percent", .Title); v.toggle("a", true, .Go); v.slider("s", .Fill, 30, 100, { to => .Slid { to } }); v.progress("p", .Fill, 60, 100); v.checks("c", ["On", "Off"], [true, false], { at => .Ticked { at } }); v.input("i", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 440, 480)? { bad.push("large") }
+        if !golden("letters", ["tap:60,85", "hold:48,216"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.text("t", "Știință, învățământ, brânză; Ærø, Łódź, žluťoučký"); v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("letters") }
+        if !golden("password", ["tab"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.password("a", .Fill, "secret", { move to => .Wrote { to: move to } }); v.password("b", .Fill, "", { move to => .Wrote { to: move to } }, "Password") } })? { bad.push("password") }
         assert bad == Vec<str>.new()
     }
 }

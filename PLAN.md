@@ -177,7 +177,7 @@ Headless: every key is found at each of its corners on four screen sizes and all
 
 Limits:
 
-- US layout only. Letters such as `ă` or `ș` need another font file, too.
+- US layout only. Phase 12 adds letters of other languages.
 - It opens for a finger even if a real keyboard is connected.
 - It comes and goes at once, without a glide.
 
@@ -236,6 +236,33 @@ Limits:
 - The guess about televisions is a guess: nobody has looked at one.
 - The change isn't kept: a program starts with the display's scale again.
 - For `/dev/fb0` the reported size is used, too, but no driver in QEMU reports one.
+
+## Phase 12: letters of other languages. Done headless and in QEMU, not yet on hardware
+
+The fonts had Latin-1 only, so not even `ă ș ț`, and no keyboard typed anything beyond US ASCII and four signs.
+
+- All eleven fonts have Latin Extended-A and `Ș ș Ț ț` now: Romanian, Polish, Czech, Hungarian, Turkish and more. Made with fbui's `make_bitmap_font` and its `--extra`; the glyphs that were there are the same byte for byte. Together they are 1.2 MB instead of 0.7.
+- Holding a letter of the on-screen keyboard for 0.4 s opens a strip of its relatives above it. The finger slides to one and lifts. Back on the key it is the plain letter, and elsewhere nothing. Quotes, `-`, `.`, `!` and `?` have relatives, too.
+- On a real keyboard AltGr with a, q, i, s, t types `ă â î ș ț`, and with e `€`, as on a Romanian programmer's keyboard. Before, AltGr typed nothing.
+- Headless, `hold:X,Y` and `slide:X,Y` do the same.
+
+Headless: random holding, sliding and second fingers, at several scales, repaint in parts exactly as in full. In QEMU 8.2, the lane `typing` holds a key, slides, and uses AltGr.
+
+Limits:
+
+- Other real layouts, such as QWERTZ or AZERTY, are still read as US.
+- Greek, Cyrillic and right-to-left text are missing.
+- Like delete, the strip needs `Screen.next`, which sends `Held`.
+
+## Phase 13: password fields and hints. Done headless; hints and dots not looked at in QEMU
+
+- `View.password` is an input that shows a dot for each character. The message has the text.
+- `View.input` and `View.password` take a hint, shown dimly while the text is empty.
+
+Limits:
+
+- Nothing wipes the password from memory, and a program that logs its messages logs it. The on-screen keyboard lights the key that is pressed.
+- There is no button to show the text.
 
 ## Known limits today
 

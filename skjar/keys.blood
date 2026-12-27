@@ -15,6 +15,15 @@ struct Cap { cell: IRect, text: str, tap: Tap }
 @derive(Copy, Eq, Show)
 struct Press { on: bool = false, over: Option<u64> = .None, spent: bool = false, repeated: bool = false }
 
+/// What holding a letter offers, in a strip above its key: the finger slides to one and lifts.
+@derive(Copy, Eq, Show)
+struct Fan {
+    /// The press, its key's index and cell, and the character that key types.
+    which: u64, key: u64, cell: IRect, c: u32
+    /// The one the finger is on.
+    picked: Option<u64> = .None
+}
+
 @derive(Copy, Eq, Show)
 struct Board {
     open: bool = false
@@ -28,6 +37,7 @@ struct Board {
     presses: [Press; 2] = [Press {}; 2]
     /// How long the latest press had gone on when last heard, and when it came to its key.
     ms: u64 = 0, since: u64 = 0
+    fan: Option<Fan> = .None
 }
 
 /// Kept free above and below the four rows.
@@ -107,4 +117,58 @@ fn Board.cap_at(b: Board, at: IRect, scale: i64, x: i64, y: i64) -> Option<u64> 
         if far < least { least = far; best = .Some(i) }
     }
     best
+}
+
+/// The relatives of a character, Romanian ones first.
+priv fn relatives(c: u32) -> str {
+    match c {
+        97 => "ăâáàäãåą", 99 => "çćč", 100 => "ďđ", 101 => "éèêëęě", 103 => "ğ", 105 => "îíìï", 108 => "łľ", 110 => "ñńň"
+        111 => "óòôöõøő", 114 => "řŕ", 115 => "șşßśš", 116 => "țţť", 117 => "úùûüűů", 121 => "ýÿ", 122 => "žźż"
+        33 => "¡", 63 => "¿", 34 => "„”“«»", 39 => "’‘‚", 45 => "–—", 46 => "…", _ => ""
+    }
+}
+
+/// The capital of a letter from `relatives`.
+priv fn capital(c: u32) -> u32 {
+    match c {
+        0xdf => c // ß has none on a keyboard
+        0xff => 0x178
+        small if small < 256 => small - 32
+        _ => c - 1
+    }
+}
+
+/// What holding the key for `c` offers, in the same case.
+fn fan_of(c: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let large = c >= 65 && c <= 90
+    for r in relatives(if large { c + 32 } else { c }).chars() { out.push(if large { capital(r) } else { r }) }
+    out
+}
+
+/// Its cells from left to right, on a screen as wide as the keyboard: a row above the key.
+fn Fan.cells(f: Fan, at: IRect, scale: i64) -> Vec<Cap> {
+    let all = fan_of(f.c)
+    let n = std.num.max(all.len().to_i64(), 1)
+    let w = std.num.min(std.num.max(f.cell.w, scaled(40, scale)), at.w / n)
+    let x = std.num.clamp(f.cell.x + (f.cell.w - n * w) / 2, at.x, at.x + at.w - n * w)
+    let out: Vec<Cap> = []
+    for i in 0..all.len() {
+        out.push(Cap { cell: IRect { x: x + i.to_i64() * w, y: f.cell.y - f.cell.h, w, h: f.cell.h }, text: typed(all[i]), tap: .Type { c: all[i] } })
+    }
+    out
+}
+
+fn Fan.strip(f: Fan, at: IRect, scale: i64) -> IRect {
+    let cells = f.cells(at, scale)
+    cells[0].cell.cover(cells[cells.len() - 1].cell)
+}
+
+/// Which one a finger is on: it may be a little beside the strip, or a row too high.
+fn Fan.pick(f: Fan, at: IRect, scale: i64, x: i64, y: i64) -> Option<u64> {
+    let s = f.strip(at, scale)
+    let cells = f.cells(at, scale)
+    let w = cells[0].cell.w
+    if y < s.y - s.h || y >= s.y + s.h || x < s.x - w / 2 || x >= s.x + s.w + w / 2 { return .None }
+    .Some(std.num.clamp((x - s.x) / std.num.max(w, 1), 0, cells.len().to_i64() - 1).to_u64())
 }

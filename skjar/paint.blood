@@ -95,6 +95,7 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
         }
     }
     if u.board.at is .Some(r) && !r.clip(damage).is_empty() { u.paint_board(r, damage) }
+    if u.board.at is .Some(r) && u.board.fan is .Some(f) { u.paint_fan(f, r, damage) }
     u.surface.clip = u.surface.bounds()
 }
 
@@ -112,6 +113,22 @@ priv fn Ui.paint_board<Msg>(mut u: Ui<Msg>, r: IRect, damage: IRect) {
         u.surface.fill_round(inset(c, u.face.px(2)), u.face.px(6), if lit { t.accent } else { plain })
         let text = u.face.body.cut(caps[i].text, c.w - u.face.px(6))
         let _ = u.surface.text(u.face.body, c.x + (c.w - u.face.body.width(text)) / 2, c.y + (c.h - u.face.body.height()) / 2, text, t.text)
+    }
+}
+
+/// On top of the keyboard, and of the page above it.
+priv fn Ui.paint_fan<Msg>(mut u: Ui<Msg>, f: Fan, at: IRect, damage: IRect) {
+    let t = u.theme
+    let s = f.strip(at, u.face.scale)
+    u.surface.clip = s.clip(damage)
+    if u.surface.clip.is_empty() { return }
+    u.surface.fill_rect(s, t.text)
+    let cells = f.cells(at, u.face.scale)
+    for i in 0..cells.len() {
+        let c = cells[i].cell
+        u.surface.clip = c.clip(damage)
+        u.surface.fill_rect(inset(c, u.face.px(1)), if f.picked == .Some(i) { t.accent } else { t.bg })
+        let _ = u.surface.text(u.face.body, c.x + (c.w - u.face.body.width(cells[i].text)) / 2, c.y + (c.h - u.face.body.height()) / 2, cells[i].text, t.text)
     }
 }
 
@@ -175,10 +192,14 @@ priv fn Ui.paint_input<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>)
     let pad = u.face.px(PAD)
     let x = r.x + pad - shift_of(u, i)
     let y = r.y + (r.h - u.face.body.height()) / 2
-    let caret = u.face.body.width(u.shown.nodes[i].text[0..if ring.is_some() { u.caret } else { 0 }])
+    let caret = u.face.body.width(u.shown.nodes[i].looks(if ring.is_some() { u.caret } else { 0 }))
     let was = u.surface.clip
     u.surface.clip = was.clip(IRect { x: r.x + pad, y: r.y, w: r.w - 2 * pad, h: r.h })
-    let _ = u.surface.text(u.face.body, x, y, u.shown.nodes[i].text, u.theme.text)
+    let text = u.shown.nodes[i].looks(u.shown.nodes[i].text.len())
+    if text.is_empty() {
+        for hint in u.shown.nodes[i].items { let _ = u.surface.text(u.face.body, x, y, u.face.body.cut(hint, r.w - 2 * pad), blend(u.theme.field, u.theme.text, 128)) }
+    }
+    let _ = u.surface.text(u.face.body, x, y, text, u.theme.text)
     if ring.is_some() { u.surface.fill_rect(IRect { x: x + caret, y, w: u.face.px(CARET), h: u.face.body.height() }, u.theme.accent) }
     u.surface.clip = was
 }

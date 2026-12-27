@@ -1,0 +1,148 @@
+namespace skjar
+
+test "letters: all that a held key or AltGr types, small and capital, is in the font" {
+    provide { std.sys.SystemFs } {
+        let f = Font.parse(std.sys.Fs.read("skjar/fonts/Inter-16.fbf")?)?
+        let n: u64 = 0
+        for c in 32u32..127 {
+            let fan = fan_of(c)
+            for r in fan { assert f.find(r).is_some(); n += 1 }
+            for i in 0..fan.len() { for j in 0..i { assert fan[i] != fan[j] } }
+        }
+        assert n > 100
+        let small = fan_of(97)
+        let large = fan_of(65)
+        assert small[0] == 0x103 && large[0] == 0x102 && large[1] == 0xc2 && small.len() == large.len()
+        assert fan_of(83)[0] == 0x218 && fan_of(84)[0] == 0x21a && fan_of(89)[1] == 0x178 && fan_of(109).is_empty()
+    }
+}
+
+priv fn ch(c: u32) -> Event { .Char { c, again: false } }
+
+test "letters: AltGr types Romanian ones, with Shift and Caps Lock, and Alt or Ctrl with it nothing" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    let _ = play(mut d, mut s, [(1, 100, 1)])
+    assert play(mut d, mut s, [(1, 30, 1), (1, 16, 1), (1, 23, 1), (1, 31, 1), (1, 20, 1), (1, 18, 1), (1, 44, 1), (1, 28, 1)])
+        == [ch(0x103), ch(0xe2), ch(0xee), ch(0x219), ch(0x21b), ch(0x20ac)].to_vec()
+    assert play(mut d, mut s, [(1, 42, 1), (1, 31, 1), (1, 16, 1), (1, 18, 1), (1, 42, 0)]) == [ch(0x218), ch(0xc2), ch(0x20ac)].to_vec()
+    assert play(mut d, mut s, [(1, 56, 1), (1, 30, 1), (1, 56, 0), (1, 29, 1), (1, 30, 1), (1, 29, 0)]).is_empty()
+    assert play(mut d, mut s, [(1, 100, 0), (1, 58, 1), (1, 100, 1), (1, 30, 1)]) == [ch(0x102)].to_vec()
+}
+
+test "keys: a held letter offers its relatives; the finger picks one, goes back, or leaves" {
+    provide { std.sys.SystemFs } {
+        for shift in [false, true] {
+            let (u, at) = typist(["Shift"])?
+            let s = Form {}
+            if shift { tap(mut u, mut s, at[0].0, at[0].1) }
+            let a = key_at(u, if shift { "A" } else { "a" }) ?? (0, 0)
+            feel(mut u, mut s, [.Finger, .Down { x: a.0, y: a.1 }, .Held { ms: 350 }])
+            assert u.board.fan.is_none()
+            let calm = u.surface.px.clone()
+            feel(mut u, mut s, [.Held { ms: 400 }, .Held { ms: 450 }])
+            let (Option.Some(f), Option.Some(r)) = (u.board.fan, u.board.at) else { assert false; return }
+            assert u.surface.px != calm && s.text == "abc"
+            let cells = f.cells(r, 100)
+            for i in 0..cells.len() {
+                assert cells[i].cell.clip(u.surface.bounds()) == cells[i].cell
+                assert f.pick(r, 100, cells[i].cell.x + 1, cells[i].cell.y + 1) == .Some(i)
+            }
+            let c = cells[1].cell
+            // There and back to the key: it looks as before the finger moved.
+            let open = u.surface.px.clone()
+            feel(mut u, mut s, [.Move { x: c.x + 3, y: c.y + 3 }])
+            assert u.surface.px != open
+            feel(mut u, mut s, [.Move { x: a.0, y: a.1 }])
+            assert u.surface.px == open
+            feel(mut u, mut s, [.Move { x: c.x + 3, y: c.y + 3 }, .Up { x: c.x + 3, y: c.y + 3 }])
+            assert s.text == (if shift { "abc\u{c2}" } else { "abc\u{e2}" }) && u.board.fan.is_none() && u.board.shift == .Off
+            // Lifted at once, it is the letter. Off to the side, it is nothing.
+            let a = key_at(u, "a") ?? (0, 0)
+            s.text = "abc"
+            let _ = show_form(mut u, s)
+            feel(mut u, mut s, [.Down { x: a.0, y: a.1 }, .Held { ms: 500 }, .Up { x: a.0, y: a.1 }])
+            assert s.text == "abca"
+            feel(mut u, mut s, [.Down { x: a.0, y: a.1 }, .Held { ms: 500 }, .Move { x: a.0, y: r.y + r.h - 2 }, .Up { x: a.0, y: r.y + r.h - 2 }])
+            assert s.text == "abca" && u.board.fan.is_none()
+            // Another thumb types what is picked; a lost device types nothing.
+            let e = key_at(u, "e") ?? (0, 0)
+            feel(mut u, mut s, [.Down { x: e.0, y: e.1 }, .Held { ms: 500 }, .Move { x: e.0, y: e.1 - 30 }, .Also { x: a.0, y: a.1 }, .AlsoUp { x: a.0, y: a.1 }, .Up { x: e.0, y: e.1 }])
+            assert s.text.len() == 7 && s.text.starts_with("abca") && s.text.ends_with("a")
+            let was = s.text.clone()
+            feel(mut u, mut s, [.Down { x: a.0, y: a.1 }, .Held { ms: 500 }, .Cancel, .Up { x: a.0, y: a.1 }])
+            assert s.text == was && u.board.fan.is_none()
+        }
+    }
+}
+
+test "keys: after any holding and sliding, partial repaints equal one full repaint" {
+    provide { std.sys.SystemFs } {
+        verify.property(seed: 12, trials: 60) { mut t =>
+            let u = form_ui() catch { std.sys.IoError { .. } => return false, FontError.Magic => return false, FontError.Short => return false }
+            if t.uint_span(0, 1) == 1 { u.set_scale(STEPS[t.uint_span(0, 3)]) }
+            let s = Form { secret: t.uint_span(0, 1) == 1 }
+            let _ = show_form(mut u, s)
+            u.focus = .Some("input")
+            u.board.open = true
+            let _ = show_form(mut u, s)
+            for _ in 0..40 {
+                let x = t.uint_span(0, 259).to_i64()
+                let y = t.uint_span(130, 379).to_i64()
+                let e: Event = match t.uint_span(0, 12) {
+                    0 => .Down { x, y }, 1 => .Up { x, y }, 2 => .Also { x, y }, 3 => .AlsoUp { x, y }, 4 => .AlsoMove { x, y }
+                    5 => .Move { x, y }, 6 => .Move { x, y }, 7 => if t.uint_span(0, 5) == 0 { .Cancel } else { .Finger }
+                    8 => if t.uint_span(0, 5) == 0 { .Zoom { steps: 0 } } else { .Finger }
+                    _ => .Held { ms: 300 + 100 * t.uint_span(0, 6) }
+                }
+                if u.event(e) is .Some(m) { apply(mut s, m) }
+                let _ = show_form(mut u, s)
+            }
+            let partial = u.surface.px.clone()
+            u.repaint()
+            let _ = show_form(mut u, s)
+            u.surface.px == partial
+        }
+    }
+}
+
+test "password: dots on screen, the text in the message, and the caret between whole characters" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form { secret: true, text: "iWă" }
+        let _ = show_form(mut u, s)
+        let a = u.surface.px.clone()
+        // Other characters, as many: not a pixel tells.
+        s.text = "Wii"
+        let _ = show_form(mut u, s)
+        assert u.surface.px == a
+        s.text = "iWă"
+        let _ = show_form(mut u, s)
+        let .Some(r) = u.rect_of("input") else { assert false; return }
+        let dot = u.face.body.width("\u{2022}")
+        let _ = act_out(mut u, mut s, ["${r.x + PAD + 2 * dot},${r.y + 9}", "type:x"])
+        assert s.text == "iWxă"
+        let _ = act_out(mut u, mut s, ["end", "backspace", "type:ț"])
+        assert s.text == "iWxț"
+        // Secret or not is a change by itself.
+        s.secret = false
+        assert !show_form(mut u, s).is_empty()
+    }
+}
+
+test "hint: only while the text is empty, and it is never part of the text" {
+    provide { std.sys.SystemFs } {
+        let s = Form { text: "" }
+        let u = form_ui()?
+        let _ = show_form(mut u, s)
+        let empty = u.surface.px.clone()
+        s.hint = "Your name"
+        assert !show_form(mut u, s).is_empty() && u.surface.px != empty
+        let .Some(r) = u.rect_of("input") else { assert false; return }
+        assert act_out(mut u, mut s, ["${r.x + r.w - 4},${r.y + 9}", "backspace", "delete", "type:a"]) == [.Wrote { to: "a" }]
+        let hinted = u.surface.px.clone()
+        s.hint = ""
+        let _ = show_form(mut u, s)
+        assert u.surface.px == hinted
+    }
+}

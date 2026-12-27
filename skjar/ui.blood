@@ -250,7 +250,11 @@ priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut dam
     let was = u.board.at
     u.board.at = if field.is_some() { .Some(board_area(area, u.face.scale)) } else { .None }
     if u.board.at != was {
-        if was is .Some(r) { damage.add(r) }
+        if was is .Some(r) {
+            damage.add(r)
+            if u.board.fan is .Some(f) { damage.add(f.strip(r, u.face.scale)) }
+        }
+        u.board.fan = .None
         if u.board.at is .Some(r) { damage.add(r) }
     }
     let (Option.Some(i), Option.Some(board)) = (field, u.board.at) else {
@@ -621,6 +625,7 @@ priv fn Ui.cancel<Msg>(mut u: Ui<Msg>) {
         u.touch_key(which)
         u.board.presses[which] = Press {}
     }
+    u.close_fan()
 }
 
 /// For nodes with one fixed message.
@@ -772,6 +777,12 @@ priv fn Ui.touch_key<Msg>(mut u: Ui<Msg>, which: u64) {
     if u.board.at is .Some(r) && u.board.presses[which].over is .Some(i) { u.stale.add(u.board.caps(r, u.face.scale)[i].cell) }
 }
 
+priv fn Ui.touch_fan<Msg>(mut u: Ui<Msg>) {
+    if u.board.at is .Some(r) && u.board.fan is .Some(f) { u.stale.add(f.strip(r, u.face.scale)) }
+}
+
+priv fn Ui.close_fan<Msg>(mut u: Ui<Msg>) { u.touch_fan(); u.board.fan = .None }
+
 /// A finger landed. What the other one was on is typed first, so that letters stay in order however
 /// much two thumbs overlap.
 priv fn Ui.key_down<Msg: std.Clone>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) -> Option<Msg> {
@@ -789,6 +800,18 @@ priv fn Ui.key_down<Msg: std.Clone>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) 
 priv fn Ui.key_under<Msg>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) {
     let p = u.board.presses[which]
     if !p.on || p.spent { return }
+    if u.board.at is .Some(r) && u.board.fan is .Some(f) && f.which == which {
+        // Back on its own key it is that letter after all, and anywhere else nothing.
+        let picked = f.pick(r, u.face.scale, x, y)
+        let over: Option<u64> = if picked.is_none() && f.cell.has(x, y) { .Some(f.key) } else { .None }
+        if picked == f.picked && over == p.over { return }
+        u.touch_fan()
+        u.touch_key(which)
+        u.board.fan = .Some(Fan { picked, ..f })
+        u.board.presses[which].over = over
+        u.touch_key(which)
+        return
+    }
     let over: Option<u64> = if u.board.at is .Some(r) { u.board.cap_at(r, u.face.scale, x, y) } else { .None }
     if over == p.over { return }
     u.touch_key(which)
@@ -804,7 +827,8 @@ priv fn Ui.key_up<Msg: std.Clone>(mut u: Ui<Msg>, which: u64, x: i64, y: i64) ->
     typed
 }
 
-/// Held this long, in milliseconds, the delete key repeats: with each `Held`.
+/// Held this long, in milliseconds, the delete key repeats, with each `Held`, and a letter offers its
+/// relatives.
 priv const PATIENT: u64 = 400
 
 priv fn Ui.key_held<Msg: std.Clone>(mut u: Ui<Msg>, ms: u64) -> Option<Msg> {
@@ -813,7 +837,12 @@ priv fn Ui.key_held<Msg: std.Clone>(mut u: Ui<Msg>, ms: u64) -> Option<Msg> {
     if ms - u.board.since < PATIENT { return .None }
     for which in 0u64..2 {
         let (Option.Some(r), Option.Some(k)) = (u.board.at, u.board.presses[which].over) else { continue }
-        if u.board.caps(r, u.face.scale)[k].tap != .Back { continue }
+        let cap = u.board.caps(r, u.face.scale)
+        if cap[k].tap is .Type { c } && u.board.fan.is_none() && !u.board.presses[which].spent && !fan_of(c).is_empty() {
+            u.board.fan = .Some(Fan { which, key: k, cell: cap[k].cell, c })
+            u.touch_fan()
+        }
+        if cap[k].tap != .Back { continue }
         u.board.presses[which].repeated = true
         return u.rub_out()
     }
@@ -833,10 +862,17 @@ priv fn Ui.strike<Msg: std.Clone>(mut u: Ui<Msg>, which: u64) -> Option<Msg> {
     u.touch_key(which)
     u.board.presses[which].over = .None
     u.board.presses[which].spent = true
+    let chosen: Option<Tap> = .None
+    if u.board.fan is .Some(f) && f.which == which {
+        if f.picked is .Some(k) { chosen = .Some(.Type { c: fan_of(f.c)[k] }) }
+        u.close_fan()
+    }
     if !p.on || p.spent || p.repeated { return .None }
-    let (Option.Some(r), Option.Some(k), Option.Some(i)) = (u.board.at, p.over, find_node(u, u.focus)) else { return .None }
+    let (Option.Some(r), Option.Some(i)) = (u.board.at, find_node(u, u.focus)) else { return .None }
+    if p.over is .Some(k) { chosen = .Some(u.board.caps(r, u.face.scale)[k].tap) }
+    let .Some(tap) = chosen else { return .None }
     if u.shown.nodes[i].kind != .Input { return .None }
-    match u.board.caps(r, u.face.scale)[k].tap {
+    match tap {
         .Type { c } => {
             if u.board.page == 0 && u.board.shift == .Once && c > 64 { u.board.shift = .Off; u.stale.add(r) }
             u.reveal(i)
@@ -1082,7 +1118,7 @@ priv fn Ui.list_key<Msg>(mut u: Ui<Msg>, i: u64, key: Key) -> Option<Msg> {
 priv fn shift_of<Msg>(u: Ui<Msg>, i: u64) -> i64 {
     if find_node(u, u.focus) != .Some(i) { return 0 }
     let room = u.shown.nodes[i].rect.w - 2 * u.face.px(PAD)
-    std.num.max(u.face.body.width(u.shown.nodes[i].text[0..u.caret]) + u.face.px(CARET) - room, 0)
+    std.num.max(u.face.body.width(u.shown.nodes[i].looks(u.caret)) + u.face.px(CARET) - room, 0)
 }
 
 priv const PAD: i64 = 10
@@ -1091,12 +1127,12 @@ priv const CARET: i64 = 2
 /// The gap between characters nearest to `x`.
 priv fn Ui.caret_at<Msg>(u: Ui<Msg>, i: u64, x: i64) -> u64 {
     let want = x - u.shown.nodes[i].rect.x - u.face.px(PAD) + shift_of(u, i)
-    let text = u.shown.nodes[i].text[0..u.shown.nodes[i].text.len()]
+    let text = u.shown.nodes[i].text.clone()
     let best: u64 = 0
     let off = want.abs()
     for at in 1..text.len() + 1 {
         if !text.is_char_boundary(at) { continue }
-        let d = (u.face.body.width(text[0..at]) - want).abs()
+        let d = (u.face.body.width(u.shown.nodes[i].looks(at)) - want).abs()
         if d < off { best = at; off = d }
     }
     best

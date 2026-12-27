@@ -35,6 +35,7 @@ pub struct Node<Msg> {
     pub look: Box, pub text: str, pub size: TextSize, pub on: bool
     /// 0..=max for a bar or slider; the selected index, or -1, for a list. A scroll area's `max` is
     /// its content's height, `value` how far it is scrolled, and `on` whether it has a scroll bar.
+    /// For an input `on` means that its text is secret, and `items` holds its hint.
     /// For a drop-down `on` means that it is a menu, and for a `Pop` that it shows.
     pub value: i64, pub max: i64
     pub items: Vec<str>
@@ -160,9 +161,26 @@ pub fn View.list<Msg>(mut v: View<Msg>, key: str, w: Size, h: Size, items: [str]
     let _ = add(mut v, move n)
 }
 
-/// One line of text to edit. Sends the whole text after each change; show it back to keep it.
-pub fn View.input<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(move str) -> Msg) {
-    let _ = add(mut v, node(.Input, key, Box { w }, text, .Edit { make }))
+/// One line of text to edit. Sends the whole text after each change; show it back to keep it. While it
+/// is empty, `hint` says what belongs there.
+pub fn View.input<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(move str) -> Msg, hint: str = "") {
+    let n = node(.Input, key, Box { w }, text, .Edit { make })
+    if hint != "" { n.items = [hint.clone()] }
+    let _ = add(mut v, move n)
+}
+
+/// An input that shows a dot for each character.
+pub fn View.password<Msg>(mut v: View<Msg>, key: str, w: Size, text: str, make: fn(move str) -> Msg, hint: str = "") {
+    v.input(key, w, text, make, hint)
+    v.nodes[v.nodes.len() - 1].on = true
+}
+
+/// What an input shows for the first `end` bytes of its text.
+fn Node.looks<Msg>(n: Node<Msg>, end: u64) -> str {
+    if !n.on { return n.text[0..end].clone() }
+    let dots = ""
+    for _ in n.text[0..end].chars() { dots.push("\u{2022}") }
+    dots
 }
 
 /// One of `items`, shown as a line that opens the list of all. `Ui` keeps whether it is open.

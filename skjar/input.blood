@@ -394,6 +394,12 @@ priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
         let steps: Option<i64> = match code { 13 => .Some(1), 78 => .Some(1), 12 => .Some(-1), 74 => .Some(-1), 11 => .Some(0), _ => .None }
         if steps is .Some(n) { out.push(.Zoom { steps: n }) }
     }
+    if s.held(RALT) && !s.held(LALT) && !ctrl {
+        // As on a Romanian programmer's keyboard. A US keyboard leaves AltGr free.
+        let c: u32 = match code { 30 => 0x103, 16 => 0xe2, 23 => 0xee, 31 => 0x219, 20 => 0x21b, 18 => 0x20ac, _ => return }
+        out.push(.Char { c: if code != 18 && s.held(LSHIFT | RSHIFT) != s.caps { capital(c) } else { c }, again })
+        return
+    }
     if ctrl || alt { return }
     let named: Option<Key> = match code {
         102 => .Some(.Home), 103 => .Some(.Up), 104 => .Some(.PageUp), 105 => .Some(.Left), 106 => .Some(.Right)
