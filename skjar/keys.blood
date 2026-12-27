@@ -1,0 +1,102 @@
+/// The on-screen keyboard: which keys there are, where, and which one a finger is on. Pure. `Ui` opens
+/// it when a finger taps an input, and turns its keys into edits.
+namespace skjar
+
+/// What a key does.
+@derive(Copy, Eq, Show) enum Tap { Type { c: u32 }, Shift, Page { to: u64 }, Back, Done }
+
+struct Cap { cell: IRect, text: str, tap: Tap }
+
+/// `Once` is for the next letter only.
+@derive(Copy, Eq, Show) enum Shift { Off, Once, Lock }
+
+@derive(Copy, Eq, Show)
+struct Board {
+    open: bool = false
+    /// Opened since the last `show`, which must bring the input into view.
+    fresh: bool = false
+    /// Letters, then two pages of digits and signs.
+    page: u64 = 0, shift: Shift = .Off
+    /// Where it was painted last.
+    at: Option<IRect> = .None
+    /// A press began on it, and is over this key now.
+    pressed: bool = false, over: Option<u64> = .None
+}
+
+/// Kept free above and below the four rows.
+priv const RIM: i64 = 4
+/// The sides of a row are 20 of these apart; a letter takes two.
+priv const UNITS: i64 = 20
+/// Keys don't get wider than this for a letter.
+priv const WIDEST: i64 = 110
+
+/// The bottom of the screen, never much more than half of it.
+priv fn board_area(screen: IRect) -> IRect {
+    let row = std.num.min(std.num.clamp(screen.h / 10, 40, 64), screen.h / 7)
+    let h = 4 * row + 2 * RIM
+    IRect { x: screen.x, y: screen.y + screen.h - h, w: screen.w, h }
+}
+
+priv fn letters_of(page: u64, row: u64) -> str {
+    match page {
+        0 => match row { 0 => "qwertyuiop", 1 => "asdfghjkl", _ => "zxcvbnm" }
+        1 => match row { 0 => "1234567890", 1 => r"@#$%&*-+()", _ => r#"!"':;/?"# }
+        _ => match row { 0 => r"~`|\{}[]<>", 1 => "=_^€£°§", _ => r#"!"':;/?"# }
+    }
+}
+
+fn Board.caps(b: Board, at: IRect) -> Vec<Cap> {
+    let out: Vec<Cap> = []
+    for row in 0u64..3 {
+        let chars = letters_of(b.page, row)
+        let n: i64 = 0
+        for _ in chars.chars() { n += 1 }
+        let left = (UNITS - 2 * n) / 2
+        if row == 2 {
+            if b.page == 0 { out.push(cap(at, row, 0, left, if b.shift == .Lock { "Caps" } else { "Shift" }, .Shift)) }
+            else { out.push(cap(at, row, 0, left, "${b.page}/2", .Page { to: 3 - b.page })) }
+        }
+        let u = left
+        for c in chars.chars() {
+            let c: u32 = c - if b.page == 0 && b.shift != .Off { 32 } else { 0 }
+            out.push(cap(at, row, u, 2, typed(c), .Type { c }))
+            u += 2
+        }
+        if row == 2 { out.push(cap(at, row, u, UNITS - u, "\u{2190}", .Back)) }
+    }
+    out.push(if b.page == 0 { cap(at, 3, 0, 3, "?123", .Page { to: 1 }) } else { cap(at, 3, 0, 3, "abc", .Page { to: 0 }) })
+    out.push(cap(at, 3, 3, 2, ",", .Type { c: 44 }))
+    out.push(cap(at, 3, 5, 10, "", .Type { c: 32 }))
+    out.push(cap(at, 3, 15, 2, ".", .Type { c: 46 }))
+    out.push(cap(at, 3, 17, 3, "Done", .Done))
+    out
+}
+
+/// From `u` units on, `wide` units wide. Cells touch, so that no press falls between two.
+priv fn cap(at: IRect, row: u64, u: i64, wide: i64, text: str, tap: Tap) -> Cap {
+    let w = std.num.min(at.w, WIDEST * UNITS / 2)
+    let x = at.x + (at.w - w) / 2
+    let high = (at.h - 2 * RIM) / 4
+    let from = u * w / UNITS
+    Cap {
+        cell: IRect { x: x + from, y: at.y + RIM + row.to_i64() * high, w: (u + wide) * w / UNITS - from, h: high }
+        text: text.clone(), tap
+    }
+}
+
+/// The key at a point, or the nearest one: rows that are shorter leave room at their ends.
+fn Board.cap_at(b: Board, at: IRect, x: i64, y: i64) -> Option<u64> {
+    if !at.has(x, y) { return .None }
+    let caps = b.caps(at)
+    let best: Option<u64> = .None
+    let least = std.i64.MAX
+    for i in 0..caps.len() {
+        let c = caps[i].cell
+        let dx = std.num.max(std.num.max(c.x - x, x - (c.x + c.w - 1)), 0)
+        let dy = std.num.max(std.num.max(c.y - y, y - (c.y + c.h - 1)), 0)
+        // The right row first.
+        let far = dy * 100_000 + dx
+        if far < least { least = far; best = .Some(i) }
+    }
+    best
+}

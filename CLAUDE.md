@@ -27,6 +27,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/damage.blood` | The changed parts: a few boxes that never overlap. Pure |
 | `skjar/paint.blood` | Draws each kind of node, cut to its own box. Pure |
 | `skjar/host.blood` | For programs: guard the console, wait with a limit, spell events for headless runs |
+| `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on. Pure |
 | `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, and what each widget does with an event |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
@@ -59,3 +60,4 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 17. **A list or scroll area has two offsets**: `at` is what is on screen, and what a tap means; `goal` is where it is going. `step_roll` brings one to the other; under a finger, `scroll_to` sets both.
 18. A made-up HID device in `tools/qemu.py` must report a lifting finger once more, without its tip. The kernel ignores one that just vanishes.
 19. **`Node.rect` is where a node is, `Node.seen` the part in view.** Hits, damage and clips use `seen`; both are screen positions, already scrolled by `show`.
+20. **`Event.Finger` comes before a finger's `Down`**, never before a mouse's. With the on-screen keyboard, focus changes on `Up`: the page moves when it opens or closes, and must not do so under a press.

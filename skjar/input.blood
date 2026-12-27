@@ -241,6 +241,7 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     // A finger replaced within one packet ends before it starts; a tap within one starts first.
     if d.ends && d.down { d.lift(s, mut out); d.ends = false }
     if d.starts && !d.down {
+        if d.how == .Touch || d.how == .Panel { out.push(.Finger) }
         out.push(.Down { x: s.x, y: s.y })
         d.pace = Pace.start(d.time, s.y)
         d.down = true

@@ -301,6 +301,16 @@ priv fn View.stretch<Msg>(mut v: View<Msg>, p: u64, across: bool) {
     }
 }
 
+/// Whether a scroll area is around a node.
+fn View.scrolls<Msg>(v: View<Msg>, i: u64) -> bool {
+    let c = i
+    while c != 0 {
+        c = v.nodes[c].parent
+        if v.nodes[c].kind == .Scroll { return true }
+    }
+    false
+}
+
 priv fn View.children<Msg>(v: View<Msg>, p: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     let c = p + 1

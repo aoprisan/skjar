@@ -162,6 +162,26 @@ Limits:
 - A slider catches a swipe that starts on it.
 - While an area scrolls, all of it is painted again each frame.
 
+## Phase 8: on-screen keyboard. Done headless and in QEMU, not yet on hardware
+
+A finger that taps an input opens a keyboard at the bottom of the screen. Before, a device with only a touchscreen had no way to type. Programs change nothing; `Ui.on_screen_keys = false` turns it off.
+
+- US letters, and two pages of digits and signs: all of US ASCII, and `€ £ ° §`. Shift is for one letter, twice for all.
+- The page is laid out in what the keyboard leaves, and its scroll areas bring the input into view. A page that doesn't scroll moves up as a whole.
+- A mouse or touchpad doesn't open it (`Event.Finger` says that the next press is a finger's). A real keyboard goes on working next to it.
+- A key types when the finger lifts, so sliding to the right one corrects a miss, and leaving the keyboard cancels. Keys touch, and the ends of short rows belong to the nearest key.
+- Done closes it. So does a tap beside it, which still does what it would do otherwise, and Tab.
+- With a finger, an input takes the focus when the finger lifts, no longer at the press. Otherwise the page would move under the press.
+
+Headless: every key is found at each of its corners on four screen sizes and all of US ASCII can be typed; random events with the keyboard open repaint in parts exactly as in full. In QEMU 8.2, the new lane `typing` types on it at 640x360, compared with the headless render.
+
+Limits:
+
+- Holding `←` doesn't repeat, and a second finger is ignored, so very fast typing with two thumbs loses letters.
+- US layout only. Letters such as `ă` or `ș` need another font file, too.
+- It opens for a finger even if a real keyboard is connected.
+- It comes and goes at once, without a glide.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

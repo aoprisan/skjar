@@ -26,7 +26,7 @@ test "touch: one finger points, the others are ignored" {
     let d = device(.Touch)
     let s = Seat.new(1001, 1001)
     let down: Vec<(u16, u16, i32)> = [(3, 0x2f, 0), (3, 0x39, 7), (3, 0x35, 10), (3, 0x36, 20), (1, 0x14a, 1), (0, 0, 0)]
-    assert play(mut d, mut s, down) == [Event.Down { x: 10, y: 20 }]
+    assert play(mut d, mut s, down) == [Event.Finger, .Down { x: 10, y: 20 }]
     assert !s.cursor
     assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 8), (3, 0x35, 900), (3, 0x36, 900), (0, 0, 0)]).is_empty()
     assert play(mut d, mut s, [(3, 0x39, -1), (0, 0, 0)]).is_empty()
@@ -39,16 +39,16 @@ test "touch: a second tap on the same spot carries no position and still lands t
     let _ = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, 40), (3, 0x36, 50), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)])
     // Another finger in another slot must not disturb what slot 0 remembers.
     let _ = play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 2), (3, 0x35, 700), (3, 0x36, 700), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)])
-    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x39, 3), (0, 0, 0)]) == [Event.Down { x: 40, y: 50 }]
+    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x39, 3), (0, 0, 0)]) == [Event.Finger, .Down { x: 40, y: 50 }]
 }
 
 test "touch: a tap within one packet, and a finger replaced within one" {
     let d = device(.Touch)
     let s = Seat.new(1001, 1001)
     let tap: Vec<(u16, u16, i32)> = [(3, 0x39, 1), (3, 0x35, 4), (3, 0x36, 5), (3, 0x39, -1), (0, 0, 0)]
-    assert play(mut d, mut s, tap) == [Event.Down { x: 4, y: 5 }, .Up { x: 4, y: 5 }]
+    assert play(mut d, mut s, tap) == [Event.Finger, .Down { x: 4, y: 5 }, .Up { x: 4, y: 5 }]
     let _ = play(mut d, mut s, [(3, 0x39, 2), (0, 0, 0)])
-    assert play(mut d, mut s, [(3, 0x39, -1), (3, 0x39, 3), (0, 0, 0)]) == [Event.Up { x: 4, y: 5 }, .Down { x: 4, y: 5 }]
+    assert play(mut d, mut s, [(3, 0x39, -1), (3, 0x39, 3), (0, 0, 0)]) == [Event.Up { x: 4, y: 5 }, .Finger, .Down { x: 4, y: 5 }]
 }
 
 test "tablet and single-touch panel: absolute position, their own contact key" {
@@ -57,7 +57,10 @@ test "tablet and single-touch panel: absolute position, their own contact key" {
         let s = Seat.new(1001, 1001)
         assert play(mut d, mut s, [(3, 0, 100), (3, 1, 200), (0, 0, 0)]).is_empty()
         assert s.cursor == (how == .Tablet)
-        assert play(mut d, mut s, [(1, 0x14a, 1), (0, 0, 0)]) == [Event.Down { x: 100, y: 200 }]
+        let out = play(mut d, mut s, [(1, 0x14a, 1), (0, 0, 0)])
+        assert out[out.len() - 1] == Event.Down { x: 100, y: 200 }
+        // Only a finger needs keys on the screen.
+        assert out.contains(.Finger) == (how == .Panel)
     }
     // A touchpad's positions and touches mean neither.
     let d = device(.None)
@@ -114,7 +117,7 @@ test "after lost records a press is forgotten, not clicked, and the device is as
     assert !d.stale
     assert play(mut d, mut s, [(0, 0, 0), (3, 0x39, -1), (0, 0, 0)]).is_empty()
     assert d.stale
-    assert play(mut d, mut s, [(3, 0x39, 2), (0, 0, 0)]) == [Event.Down { x: 40, y: 50 }]
+    assert play(mut d, mut s, [(3, 0x39, 2), (0, 0, 0)]) == [Event.Finger, .Down { x: 40, y: 50 }]
 }
 
 test "axis scaling reaches both edges and survives any range" {
@@ -196,7 +199,7 @@ test "on a turned panel a touch lands on what is shown there; a mouse isn't turn
         for (x, y) in [(0i64, 0i64), (1279, 0), (1279, 799), (0, 799), (100, 700)] {
             let p = turn.place(1280, 800, x, y)
             let out = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, p.0.to_i32()), (3, 0x36, p.1.to_i32()), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)])
-            assert out == [Event.Down { x, y }, .Up { x, y }].to_vec()
+            assert out == [Event.Finger, .Down { x, y }, .Up { x, y }].to_vec()
         }
         let m = device(.None)
         let _ = play(mut m, mut s, [(2, 0, 7), (2, 1, -5), (0, 0, 0)])

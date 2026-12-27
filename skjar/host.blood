@@ -57,7 +57,7 @@ pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false) -> Option
 priv const FRAME: u64 = 16_666_667
 
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
-/// name, `X,Y` for a tap, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, and `type:TEXT`.
+/// name, `X,Y` for a click, `tap:X,Y` for a finger's, `drag:X,Y,X,Y`, `wheel:X,Y,STEPS`, and `type:TEXT`.
 pub fn events_of(word: str) -> Option<Vec<Event>> {
     let at = word.find(":") catch { std.NotFound { .. } => word.len() }
     let rest = word[std.num.min(at + 1, word.len())..word.len()].clone()
@@ -67,7 +67,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         for c in rest.chars() { out.push(.Char { c, again: false }) }
         return .Some(move out)
     }
-    if verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
+    if verb == "tap" || verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
         let n: Vec<i64> = []
         let all = true
         for part in (if at == word.len() { word.clone() } else { rest }).split(",") {
@@ -77,6 +77,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         if verb == "drag" && n.len() == 4 && all {
             return .Some([.Down { x: n[0], y: n[1] }, .Move { x: n[2], y: n[3] }, .Up { x: n[2], y: n[3] }])
         }
+        if verb == "tap" && n.len() == 2 && all { return .Some([.Finger, .Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
         if verb == "wheel" && n.len() == 3 && all { return .Some([.Wheel { x: n[0], y: n[1], steps: n[2] }]) }
         if verb == "scroll" && n.len() == 3 && all {
             return .Some([.Scroll { x: n[0], y: n[1], by: n[2] }, .Scroll { x: n[0], y: n[1], by: 0 }])

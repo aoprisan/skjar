@@ -6,6 +6,8 @@ namespace skjar
 
 @derive(Copy, Eq, Show) pub enum Event {
     Down { x: i64, y: i64 }
+    /// The `Down` that comes next is a finger's on the screen, not a mouse's.
+    Finger
     /// Only while pressed.
     Move { x: i64, y: i64 }
     Up { x: i64, y: i64 }
@@ -37,6 +39,11 @@ namespace skjar
 
 pub struct Ui<Msg> {
     pub surface: Surface, pub font: Font, pub theme: Theme
+    /// Whether a keyboard comes up when a finger taps an input.
+    pub on_screen_keys: bool
+    priv board: Board
+    /// The next press is a finger's, and the last one was.
+    priv finger: bool, priv touched: bool
     priv shown: View<Msg>, priv focus: Option<str>
     /// The node a press began on, and where.
     priv pressed: Option<str>, priv from: (i64, i64)
@@ -78,7 +85,8 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move font: Font) -> Ui<Msg> {
     let surface = Surface.new(w, h)
     let stale = Damage.of(surface.bounds())
     Ui {
-        surface: move surface, font: move font, theme: Theme {}, shown: View.new<Msg>(), focus: .None
+        surface: move surface, font: move font, theme: Theme {}, on_screen_keys: true, board: Board {}, finger: false, touched: false
+        shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
         swiped: .None, thrown: .None, flung: 0, caret: 0, before: .None, stale: move stale, glides: Map.new()
     }
@@ -103,6 +111,39 @@ priv fn find_node<Msg>(u: Ui<Msg>, key: Option<str>) -> Option<u64> {
     .None
 }
 
+/// Lays the tree out above the keyboard, if that is open, and returns the part of the screen left for
+/// it. Closes the keyboard if the focus isn't in an input any more.
+priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut damage: Damage) -> IRect {
+    let field: Option<u64> = .None
+    if u.board.open && u.focus is .Some(k) {
+        for i in 0..v.nodes.len() { if v.nodes[i].kind == .Input && v.nodes[i].key == k { field = .Some(i) } }
+    }
+    let was = u.board.at
+    u.board.at = if field.is_some() { .Some(board_area(area)) } else { .None }
+    if u.board.at != was {
+        if was is .Some(r) { damage.add(r) }
+        if u.board.at is .Some(r) { damage.add(r) }
+    }
+    let (Option.Some(i), Option.Some(board)) = (field, u.board.at) else {
+        u.board = Board {}
+        v.layout(u.font, area)
+        return area
+    }
+    let room = IRect { h: board.y - area.y, ..area }
+    if v.scrolls(i) {
+        v.layout(u.font, room)
+        if u.board.fresh { for (c, to) in reveals(u, v, i) { u.aim(v.nodes[c].key, end_of(v.nodes[c], u.font), to) } }
+    } else {
+        // Nothing around it scrolls, so the page moves up as a whole, as far as it must.
+        v.layout(u.font, area)
+        let low = v.nodes[i].rect.y + v.nodes[i].rect.h + AROUND
+        let lift = std.num.clamp(low - (room.y + room.h), 0, board.h)
+        for k in 0..v.nodes.len() { v.nodes[k].rect.y -= lift }
+    }
+    u.board.fresh = false
+    room
+}
+
 priv fn same<Msg>(a: Node<Msg>, b: Node<Msg>) -> bool {
     a.kind == b.kind && a.rect == b.rect && a.seen == b.seen && a.look == b.look && a.on == b.on && a.text == b.text
         && a.value == b.value && a.max == b.max && a.items == b.items
@@ -121,8 +162,8 @@ pub fn Ui.is_moving<Msg>(u: Ui<Msg>) -> bool {
 pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .None) -> Damage {
     let v = move next
     let area = u.surface.bounds()
-    v.layout(u.font, area)
     let damage = std.mem.replace(mut u.stale, Damage.none())
+    let room = u.make_room(mut v, area, mut damage)
     let limits: Vec<IRect> = []
     for i in 0..v.nodes.len() {
         let moved = false
@@ -130,7 +171,7 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
             moved = u.step_roll(v.nodes[i].key, end_of(v.nodes[i], u.font), now)
             if v.nodes[i].kind == .Scroll { v.nodes[i].value = roll_by(u, v.nodes[i].key).at }
         }
-        v.place(i, area, mut limits)
+        v.place(i, room, mut limits)
         if moved { damage.add(v.nodes[i].seen) }
     }
     u.thrown = .None
@@ -235,8 +276,13 @@ priv fn hit<Msg>(v: View<Msg>, x: i64, y: i64) -> Option<u64> {
 /// widgets with a value change the shown one at once: each event builds on the one before.
 pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
     match e {
-        .Down { x, y } => u.press(x, y)
+        .Finger => { u.finger = true; .None }
+        .Down { x, y } => {
+            u.touched = std.mem.replace(mut u.finger, false)
+            u.press(x, y)
+        }
         .Move { x, y } => {
+            if u.board.pressed { u.key_under(x, y); return .None }
             if find_node(u, u.pressed) is .Some(i) && u.shown.nodes[i].kind == .Slider { return u.slide(i, u.value_at(i, x)) }
             let .Some(i) = find_node(u, u.held) else { return .None }
             if u.on_bar { u.pull_bar(i, y); return .None }
@@ -249,14 +295,23 @@ pub fn Ui.event<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
             .None
         }
         .Up { x, y } => {
+            if u.board.pressed { return u.key_up(x, y) }
             let was = std.mem.replace(mut u.pressed, .None)
             let held = std.mem.replace(mut u.held, .None)
             if u.on_bar && find_node(u, held) is .Some(i) { u.touch(i) }
             if u.dragged && !u.on_bar { u.thrown = held }
             u.on_bar = false
             if u.dragged { return .None }
+            // Only now, so that the page didn't move under this press.
+            if u.board.open && hit(u.shown, x, y) != find_node(u, u.focus) { u.unfocus() }
             let .Some(i) = hit(u.shown, x, y) else { return .None }
             if !(was is .Some(k) && k == u.shown.nodes[i].key) { return .None }
+            if u.shown.nodes[i].kind == .Input && u.waits() {
+                u.caret = u.caret_at(i, x)
+                u.set_focus(i)
+                u.board.open = true
+                u.board.fresh = true
+            }
             if u.shown.nodes[i].kind == .List {
                 let at = y - u.shown.nodes[i].rect.y - EDGE + scroll_of(u, i)
                 if at < 0 { return .None }
@@ -321,11 +376,13 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     u.dragged = false
     u.on_bar = false
     u.flung = 0
+    u.board.pressed = u.board.at is .Some(r) && r.has(x, y)
+    u.key_under(x, y)
+    if u.board.pressed { return .None }
     let at = hit(u.shown, x, y)
     // A tap moves focus only into and out of inputs: elsewhere a ring would just be noise.
-    if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].kind == .Input && at != .Some(f) {
-        u.touch(f)
-        u.focus = .None
+    if find_node(u, u.focus) is .Some(f) && u.shown.nodes[f].kind == .Input && at != .Some(f) && !u.board.open {
+        u.unfocus()
     }
     let slider = at is .Some(i) && u.shown.nodes[i].kind == .Slider
     // One that still rolls comes first, whatever has come under the finger meanwhile.
@@ -341,8 +398,11 @@ priv fn Ui.press<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> 
     match u.shown.nodes[i].kind {
         .Slider => u.slide(i, u.value_at(i, x))
         .Input => {
-            u.caret = u.caret_at(i, x)
-            u.set_focus(i)
+            // The page moves once a keyboard is up, and must not before the finger lifts.
+            if !u.waits() {
+                u.caret = u.caret_at(i, x)
+                u.set_focus(i)
+            }
             .None
         }
         _ => .None
@@ -354,6 +414,11 @@ priv fn Ui.send<Msg: std.Clone>(u: Ui<Msg>, i: u64) -> Option<Msg> {
     match u.shown.nodes[i].act { .Send { msg } => .Some(msg.clone()), _ => .None }
 }
 
+priv fn Ui.unfocus<Msg>(mut u: Ui<Msg>) {
+    if find_node(u, u.focus) is .Some(f) { u.touch(f) }
+    u.focus = .None
+}
+
 priv fn Ui.set_focus<Msg>(mut u: Ui<Msg>, i: u64) {
     if find_node(u, u.focus) is .Some(was) { u.touch(was) }
     u.touch(i)
@@ -361,19 +426,30 @@ priv fn Ui.set_focus<Msg>(mut u: Ui<Msg>, i: u64) {
 }
 
 /// Scrolls whatever is around a node until it can be seen.
-priv fn Ui.reveal<Msg>(mut u: Ui<Msg>, i: u64) {
+priv fn Ui.reveal<Msg>(mut u: Ui<Msg>, i: u64) { for (c, to) in reveals(u, u.shown, i) { u.head_for(c, to) } }
+
+/// The scroll areas around a node of `v`, and where each must go. `v` may be laid out only.
+priv fn reveals<Msg>(u: Ui<Msg>, v: View<Msg>, i: u64) -> Vec<(u64, i64)> {
+    let out: Vec<(u64, i64)> = []
     let c = i
-    let part = i
+    let part = v.nodes[i].rect
+    let inner: Option<IRect> = .None
     while c != 0 {
-        c = u.shown.nodes[c].parent
-        if u.shown.nodes[c].kind != .Scroll { continue }
-        let a = u.shown.nodes[c].rect
+        c = v.nodes[c].parent
+        if v.nodes[c].kind != .Scroll { continue }
+        let a = v.nodes[c].rect
+        // An area inside this one is shown whole if it fits.
+        if inner is .Some(r) && r.h + 2 * AROUND <= a.h { part = r }
         // Where it is in the content, whatever is scrolled now.
-        let top = u.shown.nodes[part].rect.y - a.y + u.shown.nodes[c].value - AROUND
-        let low = top + u.shown.nodes[part].rect.h + 2 * AROUND
-        u.head_for(c, std.num.min(std.num.max(roll_of(u, c).goal, low - a.h), top))
-        part = c
+        let top = part.y - a.y + v.nodes[c].value - AROUND
+        let low = top + part.h + 2 * AROUND
+        let to = std.num.min(std.num.max(roll_by(u, v.nodes[c].key).goal, low - a.h), top)
+        to = std.num.clamp(to, 0, end_of(v.nodes[c], u.font))
+        out.push((c, to))
+        part.y = a.y + top + AROUND - to
+        inner = .Some(a)
     }
+    out
 }
 
 /// Kept in view above and below what `reveal` shows.
@@ -418,6 +494,47 @@ priv fn Ui.step_focus<Msg>(mut u: Ui<Msg>, forward: bool) {
     u.caret = u.shown.nodes[stops[to]].text.len()
     u.set_focus(stops[to])
     u.reveal(stops[to])
+}
+
+// The on-screen keyboard
+
+/// A press on an input takes effect when it ends, since the keyboard is open or will be.
+priv fn Ui.waits<Msg>(u: Ui<Msg>) -> bool { u.on_screen_keys && (u.touched || u.board.open) }
+
+priv fn Ui.touch_key<Msg>(mut u: Ui<Msg>) {
+    if u.board.at is .Some(r) && u.board.over is .Some(i) { u.stale.add(u.board.caps(r)[i].cell) }
+}
+
+/// A finger may slide to another key before it lifts.
+priv fn Ui.key_under<Msg>(mut u: Ui<Msg>, x: i64, y: i64) {
+    let over: Option<u64> = if u.board.pressed && u.board.at is .Some(r) { u.board.cap_at(r, x, y) } else { .None }
+    if over == u.board.over { return }
+    u.touch_key()
+    u.board.over = over
+    u.touch_key()
+}
+
+priv fn Ui.key_up<Msg: std.Clone>(mut u: Ui<Msg>, x: i64, y: i64) -> Option<Msg> {
+    u.key_under(x, y)
+    let over = u.board.over
+    u.touch_key()
+    u.board.pressed = false
+    u.board.over = .None
+    let (Option.Some(r), Option.Some(k), Option.Some(i)) = (u.board.at, over, find_node(u, u.focus)) else { return .None }
+    if u.shown.nodes[i].kind != .Input { return .None }
+    match u.board.caps(r)[k].tap {
+        .Type { c } => {
+            if u.board.page == 0 && u.board.shift == .Once && c > 64 { u.board.shift = .Off; u.stale.add(r) }
+            u.reveal(i)
+            return u.replace(i, u.caret, u.caret, typed(c))
+        }
+        .Back => { u.reveal(i); return u.input_key(i, .Backspace) }
+        .Shift => u.board.shift = match u.board.shift { .Off => .Once, .Once => .Lock, .Lock => .Off }
+        .Page { to } => u.board.page = to
+        .Done => u.board.open = false
+    }
+    u.stale.add(r)
+    .None
 }
 
 // Sliders
@@ -506,10 +623,16 @@ priv fn Ui.scroll_to<Msg>(mut u: Ui<Msg>, i: u64, to: i64) {
 
 /// By and by, starting with the next `show`.
 priv fn Ui.head_for<Msg>(mut u: Ui<Msg>, i: u64, to: i64) {
-    let r = roll_of(u, i)
-    r.goal = std.num.clamp(to, 0, scroll_end(u, i))
+    let end = scroll_end(u, i)
+    let key = u.shown.nodes[i].key.clone()
+    u.aim(key, end, to)
+}
+
+priv fn Ui.aim<Msg>(mut u: Ui<Msg>, key: str, end: i64, to: i64) {
+    let r = roll_by(u, key)
+    r.goal = std.num.clamp(to, 0, end)
     r.free = false
-    u.rolls.insert(u.shown.nodes[i].key.clone(), r)
+    u.rolls.insert(key.clone(), r)
 }
 
 priv fn on_edge<Msg>(u: Ui<Msg>, i: u64, x: i64) -> bool {

@@ -759,6 +759,45 @@ def small(t):
     t.back("after Escape")
 
 
+def typing(t):
+    """The on-screen keyboard, on a screen where the page must make room for it."""
+    size = SIZES[typing]
+    finger = fingers(t, size)
+    done = []
+
+    def tap(*spots):
+        for x, y in spots:
+            finger(0, "begin", (x, y))
+            finger(0, "end")
+            done.append(f"tap:{x},{y}")
+
+    def frame(name):
+        return render(name, *done, app="widgets", size=size)
+
+    t.start("form")
+    before = frame("typing0")
+    t.sees("no keyboard at first", before)
+    field, q, a, e, shift, digits, back, ready = (500, 330), (32, 216), (64, 256), (160, 216), (48, 296), (48, 336), (592, 296), (592, 336)
+    tap(field)
+    want = frame("typing1")
+    row = lambda f, y: f[2][y * size[0] * 3:(y + 1) * size[0] * 3]
+    t.check("the headless render has it", row(want, 340) != row(before, 340))
+    t.sees("a finger on the field opens it, and the field stays in view", want)
+    tap(q, shift, a, e)
+    t.logs("its keys type, one of them a capital", "name skjarqAe,")
+    tap(digits, q, back, back)
+    t.logs("digits, and back", "name skjarqA,")
+    t.sees("the digits are on screen", frame("typing2"))
+    t.g.press("x")
+    done.append("type:x")
+    t.logs("a real keyboard types too", "name skjarqAx,")
+    tap(ready)
+    t.sees("Done closes it", frame("typing3"))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
 def turn(picture, degrees):
     """Clockwise."""
     w, h, px = picture
@@ -979,10 +1018,11 @@ LANES = {
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
+    typing: ["virtio-multitouch-pci"],
 }
 
 
-SIZES = {small: (640, 360)}
+SIZES = {small: (640, 360), typing: (640, 360)}
 
 
 def direct(vmlinuz, old=False, more="", size=(W, H)):
@@ -1027,7 +1067,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

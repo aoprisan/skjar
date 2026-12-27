@@ -78,7 +78,25 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
             .Input => u.paint_input(i, r, ring)
         }
     }
+    if u.board.at is .Some(r) && !r.clip(damage).is_empty() { u.paint_board(r, damage) }
     u.surface.clip = u.surface.bounds()
+}
+
+priv fn Ui.paint_board<Msg>(mut u: Ui<Msg>, r: IRect, damage: IRect) {
+    let t = u.theme
+    u.surface.clip = r.clip(damage)
+    u.surface.fill_rect(r, t.field)
+    let caps = u.board.caps(r)
+    for i in 0..caps.len() {
+        let c = caps[i].cell
+        u.surface.clip = c.clip(damage)
+        if u.surface.clip.is_empty() { continue }
+        let plain = match caps[i].tap { .Type { .. } => t.off, _ => t.bg }
+        let lit = u.board.over == .Some(i) || (caps[i].tap == .Shift && u.board.shift != .Off)
+        u.surface.fill_round(inset(c, 2), 6, if lit { t.accent } else { plain })
+        let text = u.font.cut(caps[i].text, c.w - 6)
+        let _ = u.surface.text(u.font, c.x + (c.w - u.font.width(text)) / 2, c.y + (c.h - u.font.height()) / 2, text, t.text)
+    }
 }
 
 priv fn Ui.paint_check<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {

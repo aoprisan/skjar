@@ -1,0 +1,134 @@
+namespace skjar
+
+/// The middle of the key with this text, on the keyboard as it is.
+priv fn key_at(u: Ui<Said>, text: str) -> Option<(i64, i64)> {
+    let .Some(r) = u.board.at else { return .None }
+    for c in u.board.caps(r) { if c.text == text { return .Some((c.cell.x + c.cell.w / 2, c.cell.y + c.cell.h / 2)) } }
+    .None
+}
+
+priv fn tap(mut u: Ui<Said>, mut s: Form, x: i64, y: i64) {
+    for e in [Event.Finger, .Down { x, y }, .Up { x, y }] {
+        if u.event(e) is .Some(m) { apply(mut s, m) }
+        // Frames may come between any two.
+        let _ = show_form(mut u, s)
+    }
+}
+
+/// False if there is no such key.
+priv fn strike(mut u: Ui<Said>, mut s: Form, keys: [str]) -> bool {
+    for k in keys {
+        let .Some((x, y)) = key_at(u, k) else { return false }
+        tap(mut u, mut s, x, y)
+    }
+    true
+}
+
+priv fn tap_node(mut u: Ui<Said>, mut s: Form, key: str) {
+    let .Some(i) = find_node(u, .Some(key.clone())) else { assert false; return }
+    let r = u.shown.nodes[i].seen
+    tap(mut u, mut s, r.x + r.w - 4, r.y + r.h / 2)
+}
+
+test "keys: every one is its own nearest, none overlap, and all of US ASCII can be typed" {
+    for (w, h) in [(260i64, 380i64), (640, 360), (1920, 1080), (1080, 1920)] {
+        let at = board_area(IRect { x: 0, y: 0, w, h })
+        assert at.y + at.h == h && at.w == w && at.h * 7 <= h * 4 + 56
+        let typed_by: Vec<u32> = []
+        for (page, shift) in [(0u64, Shift.Off), (0, .Once), (1, .Off), (2, .Off)] {
+            let b = Board { page, shift }
+            let caps = b.caps(at)
+            for i in 0..caps.len() {
+                let c = caps[i].cell
+                assert c.clip(at) == c && c.w >= 20
+                assert b.cap_at(at, c.x, c.y) == .Some(i) && b.cap_at(at, c.x + c.w - 1, c.y + c.h - 1) == .Some(i)
+                for j in 0..i { assert c.clip(caps[j].cell).is_empty() }
+                if caps[i].tap is .Type { c } { typed_by.push(c) }
+            }
+        }
+        for c in 32u32..127 { assert typed_by.contains(c) }
+        // Left of the shorter second row.
+        assert Board {}.cap_at(at, 0, at.y + RIM + (at.h - 2 * RIM) / 4 + 2) == .Some(10)
+    }
+}
+
+test "keys: a finger on an input opens them, a mouse doesn't, and what they type arrives" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        let .Some(r) = u.rect_of("input") else { assert false; return }
+        let _ = act_out(mut u, mut s, ["${r.x + r.w - 4},${r.y + 9}"])
+        assert u.focus == .Some("input") && u.board.at.is_none()
+        tap_node(mut u, mut s, "input")
+        assert u.board.at.is_some()
+        assert strike(mut u, mut s, ["d", "Shift", "E", "f", "Shift"])
+        assert u.board.shift == .Once
+        // Twice stays on.
+        assert strike(mut u, mut s, ["Shift", "G", "H", "Caps", "?123", "1", "@", "1/2", "{", "abc", "", "\u{2190}", "\u{2190}"])
+        assert s.text == "abcdEfGH1@"
+        // Real keys go on working.
+        let _ = act_out(mut u, mut s, ["home", "type:x"])
+        assert s.text == "xabcdEfGH1@" && u.board.at.is_some()
+        assert strike(mut u, mut s, ["Done"])
+        assert u.board.at.is_none() && u.focus == .Some("input")
+        tap_node(mut u, mut s, "input")
+        assert u.board.at.is_some()
+        // It goes when the focus leaves, and not only then.
+        let _ = act_out(mut u, mut s, ["tab"])
+        assert u.board.at.is_none()
+        u.on_screen_keys = false
+        tap_node(mut u, mut s, "input")
+        assert u.board.at.is_none() && u.focus == .Some("input")
+    }
+}
+
+test "keys: the input stays in view, whether the page scrolls or not, and the page comes back" {
+    provide { std.sys.SystemFs } {
+        for tall in [false, true] {
+            let u = Ui.new<Said>(260, 380, inter()?)
+            let s = Form { tall, more: true }
+            let _ = show_form(mut u, s)
+            let _ = act_out(mut u, mut s, ["backtab", "backtab"])
+            while u.focus != .Some("input") { let _ = act_out(mut u, mut s, ["backtab"]) }
+            let before = u.rect_of("input")
+            tap_node(mut u, mut s, "input")
+            let .Some(board) = u.board.at else { assert false; return }
+            let .Some(i) = find_node(u, .Some("input")) else { assert false; return }
+            let r = u.shown.nodes[i].rect
+            assert u.shown.nodes[i].seen == r && r.y >= 0 && r.y + r.h <= board.y
+            assert strike(mut u, mut s, ["Done"])
+            if !tall { assert u.rect_of("input") == before }
+        }
+    }
+}
+
+test "keys: a finger slides to another key; a press that ends off the keyboard types nothing" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        tap_node(mut u, mut s, "input")
+        let (Option.Some(q), Option.Some(p)) = (key_at(u, "q"), key_at(u, "p")) else { assert false; return }
+        let _ = u.event(.Down { x: q.0, y: q.1 })
+        let _ = u.event(.Move { x: p.0, y: p.1 })
+        assert u.event(.Up { x: p.0, y: p.1 }) == .Some(.Wrote { to: "abcp" })
+        let _ = u.event(.Down { x: q.0, y: q.1 })
+        assert u.event(.Up { x: q.0, y: 5 }) == .None
+        assert u.board.at.is_some() && !u.board.pressed
+    }
+}
+
+test "keys: a tap beside them does its work, although the page moves back" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form {}
+        tap_node(mut u, mut s, "input")
+        let .Some(i) = find_node(u, .Some("checks")) else { assert false; return }
+        let r = u.shown.nodes[i].rect
+        assert u.shown.nodes[i].seen.h > 0
+        let x = r.x + 10
+        let y = u.shown.nodes[i].seen.y + 5
+        let was = s.on.clone()
+        tap(mut u, mut s, x, y)
+        assert s.on != was && u.board.at.is_none() && u.focus.is_none()
+    }
+}
