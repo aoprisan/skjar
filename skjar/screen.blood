@@ -18,6 +18,11 @@ pub linear struct Screen {
     priv blank: bool
     /// Where the cursor is in the last frame.
     priv drawn: Option<IRect>
+    priv lit: Lit
+    /// What dims the panel, if it has such a thing, and how bright it was before.
+    priv light: Option<Light>, priv full: Option<u64>
+    /// Dim without a backlight: the picture itself is drawn darker.
+    priv shade: bool
 }
 
 priv const CARD: u64 = 0
@@ -42,9 +47,11 @@ pub fn Screen.open(card: str, tty: i32, turn: Option<Turn> = .None) -> Screen
         .Ok(got) => {
             let (display, poll) = move got
             let seat = Seat.new(display.width().to_i64(), display.height().to_i64(), display.turn())
+            let light = if display.is_outside() { Option<Light>.None } else { Light.find() }
             let s = Screen {
                 display: move display, tty, devices: move devices, poll: move poll, watch: move watch, seat
                 plugs: watch_plugs(), other: -1, news: false, away: false, blank: true, drawn: .None
+                lit: .Full, light: move light, full: .None, shade: false
             }
             s.listen(0)
             if s.plugs >= 0 { let _ = (try hear(mut s.poll, s.plugs, PLUGS)).is_ok() }
@@ -142,9 +149,37 @@ pub fn Screen.scale(s: Screen) -> i64 { s.display.scale() }
 /// Another console is showing, so nothing the user does reaches the UI.
 pub fn Screen.is_away(s: Screen) -> bool { s.away }
 
-/// Whether `show` may be called: our console is showing and no flip is on its way. When it isn't,
-/// `wait` returns as soon as that changes.
-pub fn Screen.is_ready(s: Screen) -> bool { !s.away && !s.display.is_pending() }
+/// Dim or off, as `next` makes it when nobody uses the program.
+pub fn Screen.lit(s: Screen) -> Lit { s.lit }
+
+/// Makes the panel bright, dim or dark. One that can't be switched off stays as it is.
+fn Screen.glow(mut s: Screen, to: Lit) needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs } fails { ScreenError } {
+    if to == s.lit { return }
+    if to == .Dark {
+        s.display.settle()?
+        if s.display.power(false) { s.lit = .Dark }
+        return
+    }
+    if s.lit == .Dark {
+        if !s.display.power(true) { fail ScreenError { what: .Wake, code: 0 } }
+        s.blank = true
+    }
+    let low = s.shade || s.full.is_some()
+    if to == .Dim && !low {
+        if s.light is .Some(l) && l.level() is .Some(was) && l.set(dimmed(was)) { s.full = .Some(was) } else { s.shade = true; s.blank = true }
+    }
+    if to == .Full && low {
+        if s.light is .Some(l) && s.full is .Some(was) { let _ = l.set(was) }
+        s.full = .None
+        if s.shade { s.shade = false; s.blank = true }
+    }
+    s.lit = to
+}
+
+/// Whether `show` may be called: our console is showing, the panel is on and no flip
+/// is on its way. When it isn't, `wait` returns as soon as that changes, or on the input that may
+/// switch the panel on.
+pub fn Screen.is_ready(s: Screen) -> bool { !s.away && s.lit != .Dark && !s.display.is_pending() }
 
 /// Puts `damage` of `src`, and the cursor, on the screen. Does nothing if neither changed.
 pub fn Screen.show(mut s: Screen, mut src: Surface, damage: Damage) needs { Kernel, std.Unsafe } fails { ScreenError } {
@@ -156,7 +191,11 @@ pub fn Screen.show(mut s: Screen, mut src: Surface, damage: Damage) needs { Kern
         if s.drawn is .Some(r) { area.add(r) }
     }
     if area.is_empty() { return }
-    if now is .Some(r) {
+    if s.shade {
+        let dark = src.shaded()
+        if now is .Some(r) { let _ = dark.stamp(r.x, r.y) }
+        s.display.flip(dark, area)?
+    } else if now is .Some(r) {
         let under = src.stamp(r.x, r.y)
         let sent = try s.display.flip(src, area)
         src.unstamp(move under)
@@ -225,6 +264,8 @@ priv fn Screen.switched(mut s: Screen, mut out: Vec<Event>)
             .Some(.Usr1) => if !s.away {
                 for i in 0..s.devices.len() { s.unplug(i) }
                 out.push(.Cancel)
+                // The other console is to be seen, and as bright as it was.
+                s.glow(.Full)?
                 s.display.leave()?
                 s.away = true
                 let _ = Kernel.value(s.tty, VT_RELDISP, 1) catch { std.os.Errno { code } => fail ScreenError { what: .Console, code } }
@@ -244,7 +285,8 @@ priv fn Screen.switched(mut s: Screen, mut out: Vec<Event>)
 }
 
 /// Lets go of the display and the devices. The console itself is the parent's to restore.
-pub fn Screen.close(move s: Screen) needs { Kernel, std.os.Libc, std.sys.Poll, std.sys.Signals } {
+pub fn Screen.close(move s: Screen) needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals } {
+    let _ = (try s.glow(.Full)).is_ok()
     let Screen { display, devices, poll, watch, tty, plugs, .. } = move s
     if plugs >= 0 { let _ = Kernel.close(plugs) catch { std.os.Errno { .. } => 0 } }
     for d in devices { if d.fd >= 0 { d.close() } }

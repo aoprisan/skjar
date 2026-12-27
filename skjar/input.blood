@@ -58,12 +58,16 @@ pub struct Seat {
     pub turn: Turn = .None
     /// Percent. The same movement of a hand moves the pointer this much more pixels.
     pub scale: i64 = 100
+    /// Something was touched, moved or pressed, also if that means nothing. Whoever acts on it clears it.
+    pub stirred: bool = false
+    /// Keys and buttons that went down since `let_go` and haven't come up.
+    pub down: u64 = 0
 }
 
 pub fn Seat.new(w: i64, h: i64, turn: Turn = .None) -> Seat { Seat { w, h, x: w / 2, y: h / 2, turn } }
 
 /// Forgets held keys: their release may never arrive, as when another console got it.
-pub fn Seat.let_go(mut s: Seat) { s.mods = 0; s.vt = .None }
+pub fn Seat.let_go(mut s: Seat) { s.mods = 0; s.vt = .None; s.down = 0 }
 
 priv fn Seat.held(s: Seat, either: u8) -> bool { s.mods & either != 0 }
 
@@ -183,6 +187,8 @@ pub fn Decoder.feed(mut d: Decoder, mut s: Seat, e: InputEvent, mut out: Vec<Eve
         return
     }
     d.time = e.sec.wrapping_mul(1_000_000).wrapping_add(e.usec)
+    // Positions of something that isn't used here are no input: a laptop's motion sensor never rests.
+    if e.kind == 1 || e.kind == 2 || (e.kind == 3 && d.how != .None) { s.stirred = true }
     match e.kind {
         0 => {
             if e.code == 0 { d.flush(mut s, mut out) }
@@ -194,6 +200,11 @@ pub fn Decoder.feed(mut d: Decoder, mut s: Seat, e: InputEvent, mut out: Vec<Eve
             }
         }
         1 => {
+            // Which tool is near, such as a pen in the air, is no press. BTN_TOUCH is.
+            if e.code < 0x140 || e.code == 0x14a || e.code > 0x14f {
+                if e.value == 1 { s.down += 1 }
+                if e.value == 0 { s.down = s.down.saturating_sub(1) }
+            }
             if e.code < 256 { key(mut s, e.code, e.value, mut out) }
             let presses = e.code == 0x110 || (e.code == 0x14a && (d.how == .Panel || d.how == .Tablet))
             if presses && e.value == 1 { d.starts = true }

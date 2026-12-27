@@ -31,6 +31,8 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `skjar/keys.blood` | On-screen keyboard: its keys, where they are, which one a finger is on, and what holding one offers. Pure |
 | `skjar/undo.blood` | What was changed in one input, to take it back and do it again. Pure |
 | `skjar/ui.blood` | Diff, damage, focus, glides, scrolling, pop-ups, and what each widget does with an event |
+| `skjar/rest.blood` | When an unused screen gets dim and goes off, and which input only wakes it. Pure |
+| `skjar/light.blood` | The backlight in `/sys/class/backlight` |
 | `skjar/console.blood` | Save, seize, supervise, restore |
 | `apps/hwtest/model.blood` | Tests, their states, and the lines UI and backend exchange. Pure |
 | `apps/hwtest/work.blood` | The processor, memory and disk tests, in slices of about 20 ms |
@@ -44,7 +46,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/notes/main.blood` | Its loop, and headless runs, which save for real, without drafts: give them a `--folder` |
 | `tools/iso.py` | Builds `out/hwtest.iso`, and with `test` boots it by BIOS and UEFI |
 | `tools/abi.c` | Prints the real numbers from kernel headers |
-| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter, the widgets and the notes by every input, switches consoles, turns the panel, makes it small and dense, does without DRM, kills the UI and the hardware test's backend, compares screens |
+| `tools/qemu.py` | Boots a kernel with virtio-gpu, drives the counter, the widgets and the notes by every input, switches consoles, turns the panel, makes it small and dense, lets it go dark, does without DRM, kills the UI and the hardware test's backend, compares screens |
 
 ## Rules that aren't obvious
 
@@ -80,3 +82,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 30. **An edit is noted by the `show` after it** (`note_edits`), from the text the program shows then. All edits go through `Ui.replace`; a caret moved by anything else sets `run` to `.None`.
 31. **Only the next `show` carries out `Ui.select`**, on the text that is shown then. A program's state is pure, so `notes` leaves the wish in `State.go` for its loop.
 32. An area scrolls to its current mark only when that changes or the area's size does, and never while it has the focus.
+33. **While the panel is off there may be no flip**: `is_ready` is false. Whatever makes `Screen` lose the display calls `glow(.Full)` first, and what a crash leaves dim or off is the parent's to put right.
+34. `Seat.stirred` means that a used device reported something, `Seat.down` counts keys and buttons. Input that arrives in the dark is dropped in `Screen.next`, until nothing is down.

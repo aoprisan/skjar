@@ -6,7 +6,7 @@ namespace skjar
 /// The parent: opens the console, runs this program again as `args`, and gives the console back.
 /// Owns nothing on the display, so nothing the child does can stop it.
 pub fn guard(tty: str, args: [str]) -> Ended
-    needs { Kernel, std.os.Libc, std.sys.Process, std.sys.Signals }
+    needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { std.sys.IoError }
 {
     let fd = open_tty(tty)?
@@ -35,13 +35,45 @@ pub fn Ended.status(e: Ended) -> u8 {
 }
 
 /// How long the program goes on without input.
-@derive(Copy) pub struct Patience { priv limit_ns: u64, priv last: u64, priv hold: Hold = Hold {} }
+@derive(Copy) pub struct Patience {
+    priv limit_ns: u64, priv rest: Rest
+    /// When there was input last, and since when the limit counts.
+    priv last: u64, priv since: u64
+    priv hold: Hold = Hold {}, priv waking: Waking = Waking {}
+}
 
-/// 0 is for ever.
-pub fn Patience.new(limit_ns: u64) -> Patience needs { std.sys.Clock } { Patience { limit_ns, last: std.sys.Clock.now() } }
+/// 0 is for ever. `rest` says when the screen gets dim and goes off in the meantime.
+pub fn Patience.new(limit_ns: u64, rest: Rest = Rest {}) -> Patience needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    Patience { limit_ns, rest, last: now, since: now }
+}
+
+/// Starts the limit anew, but the screen stays as it is.
+pub fn Patience.extend(mut p: Patience) needs { std.sys.Clock } { p.since = std.sys.Clock.now() }
+
+/// The same as input would: for a program that has something to show. `next` switches the screen on.
+pub fn Patience.wake(mut p: Patience) needs { std.sys.Clock } { p.extend(); p.last = p.since }
+
+/// A variable of the environment that should be a number of seconds.
+@derive(Eq, Show) pub struct BadSeconds { pub name: str, pub value: str }
+
+/// The times in `SKJAR_DIM` and `SKJAR_OFF`, in seconds with 0 for never, or `r`'s where one isn't set.
+pub fn Rest.of_env(r: Rest) -> Rest needs { std.sys.Env } fails { BadSeconds } {
+    Rest { dim_ns: env_seconds("SKJAR_DIM")? ?? r.dim_ns, off_ns: env_seconds("SKJAR_OFF")? ?? r.off_ns }
+}
+
+priv fn env_seconds(name: str) -> Option<u64> needs { std.sys.Env } fails { BadSeconds } {
+    let .Some(value) = std.sys.Env.var(name) else { return .None }
+    let n = std.num.parse_u64(value) catch { _ => fail BadSeconds { name: name.clone(), value } }
+    // More than a year is a mistake, too.
+    if n > 31_536_000 { fail BadSeconds { name: name.clone(), value } }
+    .Some(n * 1_000_000_000)
+}
 
 /// Like `Screen.wait`, but `.None` once there was no input for too long. Time doesn't count while
-/// another console shows, and moving the mouse does as input though it may cause no event.
+/// another console shows. Whatever is touched, moved or pressed is input, though it may cause no event.
+/// After the times in `Rest` the screen gets dim, and then goes off. Input brings it back; while it
+/// was off, that input does nothing else.
 /// `soon`, as from `Ui.is_moving`, makes it return in time for the next frame. `within` is the longest
 /// it may take in nanoseconds, also while another console shows.
 pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false, within: Option<u64> = .None) -> Option<Vec<Event>>
@@ -49,19 +81,39 @@ pub fn Screen.next(mut s: Screen, mut p: Patience, soon: bool = false, within: O
     fails { ScreenError }
 {
     let away = s.is_away()
-    let idle = std.sys.Clock.now() - p.last
+    let now = std.sys.Clock.now()
+    let idle = now - p.last
+    let spent = now - p.since
     let timed = p.limit_ns > 0 && !away
-    if timed && idle >= p.limit_ns { return .None }
-    let left: Option<u64> = if timed { .Some(p.limit_ns - idle) } else { .None }
+    if timed && spent >= p.limit_ns { return .None }
+    let left: Option<u64> = if timed { .Some(p.limit_ns - spent) } else { .None }
+    if !away {
+        let was = s.lit()
+        s.glow(p.rest.at(idle))?
+        if s.lit() == .Dark && was != .Dark {
+            // Whatever is held down now, its end is part of waking up.
+            s.seat.let_go()
+            p.hold = Hold {}
+            return .Some([.Cancel])
+        }
+        // The program draws it anew.
+        if s.lit() != was { return .Some([]) }
+        if p.rest.left(idle) is .Some(ns) { left = .Some(std.num.min(left ?? ns, ns)) }
+    }
     if !away && p.hold.left(std.sys.Clock.now()) is .Some(ns) { left = .Some(std.num.min(left ?? ns, ns)) }
     // With a flip on its way the display itself sets the pace.
     if soon && s.is_ready() { left = .Some(std.num.min(left ?? FRAME, FRAME)) }
     if within is .Some(ns) { left = .Some(std.num.min(left ?? ns, ns)) }
-    let seat = s.seat
     let events = s.wait(left)?
-    if away || s.seat != seat || !events.is_empty() { p.last = std.sys.Clock.now() }
+    let stirred = std.mem.replace(mut s.seat.stirred, false)
+    if away || stirred { p.wake() }
+    if stirred && s.lit() != .Full {
+        if s.lit() == .Dark { p.waking.on = true }
+        s.glow(.Full)?
+    }
     // Not input: a finger that rests on the screen for ever doesn't keep the program going.
     if p.hold.hear(events, std.sys.Clock.now()) is .Some(ms) { events.push(.Held { ms }) }
+    p.waking.sift(mut events, p.hold.first || p.hold.second || s.seat.down > 0)
     .Some(move events)
 }
 

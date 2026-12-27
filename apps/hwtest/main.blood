@@ -70,7 +70,7 @@ fn first(args: Vec<str>) -> u8
 }
 
 priv fn guarded(at: Setup) -> u8
-    needs { skjar.Kernel, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    needs { skjar.Kernel, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Fault }
 {
     let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail Fault { msg: "can't find my own program" } }
@@ -90,7 +90,7 @@ priv fn guarded(at: Setup) -> u8
 
 /// Runs the UI until it ends by itself, starting it again after a crash.
 priv fn uis(at: Setup) -> u8
-    needs { skjar.Kernel, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    needs { skjar.Kernel, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Fault }
 {
     let quick: u64 = 0

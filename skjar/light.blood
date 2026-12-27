@@ -1,0 +1,41 @@
+/// The backlight of a built-in panel, through `/sys/class/backlight`. Monitors on a cable have none.
+namespace skjar
+
+pub struct Light { priv folder: str }
+
+/// The one to use, if any. Where several drivers offer to set the same lamp, the kernel's
+/// documentation prefers the firmware's, then the platform's.
+pub fn Light.find(root: str = "/sys/class/backlight") -> Option<Light> needs { std.sys.Fs } {
+    let best: Option<Light> = .None
+    let rank: u64 = 0
+    let names = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return .None }
+    for n in names {
+        let l = Light { folder: "$root/${n.name}" }
+        if (l.number("max_brightness") ?? 0) == 0 || l.level().is_none() { continue }
+        let r: u64 = match l.word("type") { "firmware" => 3, "platform" => 2, _ => 1 }
+        if r > rank { rank = r; best = .Some(move l) }
+    }
+    best
+}
+
+priv fn Light.word(l: Light, file: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("${l.folder}/$file")
+    (text ?? "").trim().clone()
+}
+
+priv fn Light.number(l: Light, file: str) -> Option<u64> needs { std.sys.Fs } { try std.num.parse_u64(l.word(file)) }
+
+/// In the driver's own steps.
+pub fn Light.level(l: Light) -> Option<u64> needs { std.sys.Fs } { l.number("brightness") }
+
+/// Says whether that worked. It needs root, or a udev rule.
+pub fn Light.set(l: Light, level: u64) -> bool needs { std.os.Libc } {
+    // In place: a file in sysfs can't be replaced by a new one. O_WRONLY | O_TRUNC | O_CLOEXEC.
+    let fd = std.os.Libc.open("${l.folder}/brightness", 0x80201, 0) catch { std.os.Errno { .. } => return false }
+    let sent = (try std.os.Libc.write(fd, std.bytes.of_str("$level\n"))).is_ok()
+    let _ = (try std.os.close(std.os.from_raw(fd))).is_ok()
+    sent
+}
+
+/// A fifth of the brightness there was. Never off, which some panels are at 0.
+pub fn dimmed(level: u64) -> u64 { std.num.max(level / 5, std.num.min(level, 1)) }

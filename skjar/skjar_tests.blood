@@ -35,6 +35,7 @@ test "abi sizes match tools/abi.c" {
     assert std.mem.size_of<PageFlip>() == 24
     assert std.mem.size_of<PollFd>() == 8
     assert std.mem.size_of<Property>() == 64
+    assert std.mem.size_of<SetProperty>() == 16
     assert std.mem.size_of<FbVar>() == 160
     assert std.mem.size_of<FbFix>() == 80
     assert std.mem.size_of<PollPair>() == 16
@@ -269,11 +270,11 @@ test "choose skips unplugged and mode-less outputs, takes the preferred mode, ke
         encoders: [GetEncoder { id: 21, crtcs: 2 }, GetEncoder { id: 22, crtcs: 3, crtc: 31 }]
         outputs: [output(1, false, 0, [best]), output(2, true, 0, []), output(3, true, 0, [small, best])]
     }
-    assert c.choose() == .Some(Choice { output: 3, crtc: 32, mode: best })
+    assert c.choose() == .Some(Choice { output: 3, crtc: 32, mode: best, kind: 11 })
     c.outputs[2].encoder = 22
-    assert c.choose() == .Some(Choice { output: 3, crtc: 31, mode: best })
+    assert c.choose() == .Some(Choice { output: 3, crtc: 31, mode: best, kind: 11 })
     c.outputs[2].modes = [small]
-    assert c.choose() == .Some(Choice { output: 3, crtc: 31, mode: small })
+    assert c.choose() == .Some(Choice { output: 3, crtc: 31, mode: small, kind: 11 })
     c.outputs[2].connected = false
     assert c.choose() == .None
 }

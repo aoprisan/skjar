@@ -101,7 +101,7 @@ fn headless(w: u64, h: u64, events: [skjar.Event]) needs { std.sys.Fs, std.sys.S
 }
 
 fn guarded(args: Vec<str>) -> u8
-    needs { skjar.Kernel, std.os.Libc, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Fault }
 {
     let card = if args.len() > 0 { args[0].clone() } else { "/dev/dri/card0" }
@@ -114,26 +114,27 @@ fn guarded(args: Vec<str>) -> u8
 }
 
 fn child(card: str, path: str, patience: u64, scale: Option<i64>)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { Fault }
 {
+    let rest = skjar.Rest.usual().of_env() catch { skjar.BadSeconds { name, value } => fail Fault { msg: "$name=$value is not a number of seconds" } }
     let tty = skjar.open_tty(path) catch { e => fail Fault { msg: "can't open the console: $e" } }
     let u = new_ui(1, 1)?
     let screen = skjar.Screen.open(card, tty) catch { e => fail Fault { msg: e.message() } }
     u.resize(screen.width(), screen.height())
     u.set_scale(scale ?? screen.scale())
     std.sys.Stdio.eprintln("widgets: running")
-    let ran = try run(mut screen, mut u, patience * 1_000_000_000)
+    let ran = try run(mut screen, mut u, patience * 1_000_000_000, rest)
     screen.close()
     if ran is .Err(e) { fail Fault { msg: e.message() } }
 }
 
-fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64, rest: skjar.Rest)
     needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { skjar.ScreenError }
 {
     let s = State {}
-    let patience = skjar.Patience.new(patience_ns)
+    let patience = skjar.Patience.new(patience_ns, rest)
     loop {
         if screen.is_ready() {
             let damage = show(mut u, s, .Some(std.sys.Clock.now()))

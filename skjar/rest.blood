@@ -1,0 +1,34 @@
+/// When the screen of a program that nobody uses gets dim and then goes off. Pure.
+namespace skjar
+
+@derive(Copy, Eq, Show) pub enum Lit { Full, Dim, Dark }
+
+/// How long without input until the screen is dim, and until it is off, in nanoseconds. 0 is never.
+@derive(Copy, Eq, Show) pub struct Rest { pub dim_ns: u64 = 0, pub off_ns: u64 = 0 }
+
+/// For programs that people touch now and then: dim after two minutes, off after five.
+pub fn Rest.usual() -> Rest { Rest { dim_ns: 120_000_000_000, off_ns: 300_000_000_000 } }
+
+/// How the screen should be after this long without input.
+pub fn Rest.at(r: Rest, idle: u64) -> Lit {
+    if r.off_ns > 0 && idle >= r.off_ns { .Dark } else if r.dim_ns > 0 && idle >= r.dim_ns { .Dim } else { .Full }
+}
+
+/// How long until `at` says something else, or `.None` if only input changes it.
+pub fn Rest.left(r: Rest, idle: u64) -> Option<u64> {
+    let next: Option<u64> = .None
+    for at in [r.dim_ns, r.off_ns] { if at > idle { next = .Some(std.num.min(next ?? (at - idle), at - idle)) } }
+    // Once it is off, being dim later makes no difference.
+    if r.at(idle) == .Dark { .None } else { next }
+}
+
+/// The input that switches the screen on again must do nothing else: whoever gave it saw no button.
+/// It lasts until every finger and key that is down has come up.
+@derive(Copy, Eq, Show) struct Waking { on: bool = false }
+
+/// Drops what belongs to it. `held` says whether anything is still down after `events`.
+fn Waking.sift(mut w: Waking, mut events: Vec<Event>, held: bool) {
+    if !w.on { return }
+    events.clear()
+    if !held { w.on = false }
+}

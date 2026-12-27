@@ -8,7 +8,7 @@ namespace skjar
 pub struct ScreenError { pub what: Step, pub code: i32 }
 
 @derive(Copy, Eq, Show)
-pub enum Step { Open, List, NoDisplay, Buffer, SetMode, Flip, FlipLate, Master, Console, NoInput, Loop, Format, Changed }
+pub enum Step { Open, List, NoDisplay, Buffer, SetMode, Flip, FlipLate, Master, Console, NoInput, Loop, Format, Changed, Wake }
 
 pub fn ScreenError.message(e: ScreenError) -> str {
     let why = match e.what {
@@ -24,6 +24,7 @@ pub fn ScreenError.message(e: ScreenError) -> str {
         .Loop => return "waiting for input failed"
         .Format => return "the framebuffer has neither XRGB8888 nor RGB565 pixels"
         .Changed => return "another console changed the framebuffer's mode"
+        .Wake => return "can't switch the panel on again"
         .FlipLate => return "the display never finished a flip"
     }
     if e.code == 13 || e.code == 1 { return "$why: not allowed, or another program owns the display (errno ${e.code})" }
@@ -42,7 +43,7 @@ pub struct Output {
 pub struct Card { pub crtcs: Vec<u32>, pub encoders: Vec<GetEncoder>, pub outputs: Vec<Output> }
 
 @derive(Copy, Eq, Show)
-pub struct Choice { pub output: u32, pub crtc: u32, pub mode: ModeInfo, pub mm_w: u32 = 0, pub mm_h: u32 = 0 }
+pub struct Choice { pub output: u32, pub crtc: u32, pub mode: ModeInfo, pub mm_w: u32 = 0, pub mm_h: u32 = 0, pub kind: u32 = 0 }
 
 /// The name the kernel uses in `/sys/class/drm`, such as `HDMI-A-1`.
 pub fn Output.name(o: Output) -> str {
@@ -63,13 +64,13 @@ pub fn Card.choose(c: Card) -> Option<Choice> {
         let mode = o.modes[0]
         for m in o.modes { if m.kind & DRM_MODE_PREFERRED != 0 { mode = m; break } }
         for e in c.encoders {
-            if e.id == o.encoder && e.crtc != 0 { return .Some(Choice { output: o.id, crtc: e.crtc, mode, mm_w: o.mm_w, mm_h: o.mm_h }) }
+            if e.id == o.encoder && e.crtc != 0 { return .Some(Choice { output: o.id, crtc: e.crtc, mode, mm_w: o.mm_w, mm_h: o.mm_h, kind: o.kind }) }
         }
         for e in c.encoders {
             if !o.encoders.contains(e.id) { continue }
             // Bit i stands for the i-th CRTC in the card's list; the mask has 32.
             for i in 0..std.num.min(c.crtcs.len(), 32) {
-                if (e.crtcs >> i.to_u32()) & 1 == 1 { return .Some(Choice { output: o.id, crtc: c.crtcs[i], mode, mm_w: o.mm_w, mm_h: o.mm_h }) }
+                if (e.crtcs >> i.to_u32()) & 1 == 1 { return .Some(Choice { output: o.id, crtc: c.crtcs[i], mode, mm_w: o.mm_w, mm_h: o.mm_h, kind: o.kind }) }
             }
         }
     }
@@ -213,12 +214,13 @@ pub fn is_fbdev(path: str) -> bool {
 /// `video=eDP-1:panel_orientation=left_side_up` on its command line. The console is turned the same way.
 priv fn mounted(fd: i32, output: u32) -> Turn needs { Kernel, std.Unsafe } {
     let s = Scratch.new(SCRATCH) catch { std.os.Errno { .. } => return .None }
-    let got = try ask_mounted(fd, output, s)
+    let got = try ask_property(fd, output, b"panel orientation\0", s)
     s.close()
-    match got { .Ok(turn) => turn, .Err(_) => .None }
+    match got { .Ok(.Some((_, value))) => turn_of(value), _ => .None }
 }
 
-priv fn ask_mounted(fd: i32, output: u32, s: Scratch) -> Turn needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+/// The id and value of an output's property. `name` ends in a zero byte.
+priv fn ask_property(fd: i32, output: u32, name: [u8], s: Scratch) -> Option<(u32, u64)> needs { Kernel, std.Unsafe } fails { std.os.Errno } {
     // Room for one mode, since asking for none makes the kernel probe the cable again.
     let c = Connector { id: output, modes_ptr: s.at(MODES_AT), modes: 1, props_ptr: s.at(0), values_ptr: s.at(1024), props: IDS }
     let _ = Kernel.connector(fd, DRM_GETCONNECTOR, mut c)?
@@ -228,7 +230,7 @@ priv fn ask_mounted(fd: i32, output: u32, s: Scratch) -> Turn needs { Kernel, st
     for i in 0..ids.len() {
         let p = Property { id: ids[i] }
         let _ = Kernel.property(fd, DRM_GETPROPERTY, mut p)?
-        if p.name[0..18] == b"panel orientation\0" { return turn_of(values[i]) }
+        if p.name[0..name.len()] == name { return .Some((ids[i], values[i])) }
     }
     .None
 }
@@ -356,6 +358,27 @@ pub fn Display.settle(mut d: Display) needs { Kernel, std.os.Libc } fails { Scre
         if ready == 0 { fail ScreenError { what: .FlipLate, code: 0 } }
         d.finish()?
     }
+}
+
+/// Switches the panel off, or on again with the picture it had, and says whether it did. While it is
+/// off there may be no `flip`: call `settle` before. The console's text switches it on again, too.
+pub fn Display.power(d: Display, on: bool) -> bool needs { Kernel, std.Unsafe } {
+    // 4 is FB_BLANK_POWERDOWN.
+    if d.direct.is_some() { return (try Kernel.value(d.fd(), FBIOBLANK, if on { 0 } else { 4 })).is_ok() }
+    let s = Scratch.new(SCRATCH) catch { std.os.Errno { .. } => return false }
+    let got = try ask_property(d.fd(), d.at.output, b"DPMS\0", s)
+    s.close()
+    let .Ok(.Some((prop, _))) = got else { return false }
+    // 0 is DRM_MODE_DPMS_ON, 3 is DRM_MODE_DPMS_OFF.
+    let p = SetProperty { value: if on { 0 } else { 3 }, prop, connector: d.at.output }
+    (try Kernel.set_property(d.fd(), DRM_SETPROPERTY, mut p)).is_ok()
+}
+
+/// Whether the display is at the end of a cable, so that a backlight of this machine isn't its own.
+pub fn Display.is_outside(d: Display) -> bool {
+    // VGA, DVI, composite and the like, DisplayPort and HDMI; not LVDS, eDP, DSI, DPI or an fbdev's 0.
+    let k = d.at.kind
+    (k >= 1 && k <= 6) || (k >= 8 && k <= 13)
 }
 
 /// Lets another program, or the text console, use the display.

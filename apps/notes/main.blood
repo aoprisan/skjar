@@ -78,7 +78,7 @@ fn headless(folder: str, w: u64, h: u64, events: [skjar.Event]) needs { std.sys.
 }
 
 fn guarded(folder: str, args: Vec<str>) -> u8
-    needs { skjar.Kernel, std.os.Libc, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    needs { skjar.Kernel, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Fault }
 {
     let card = if args.len() > 0 { args[0].clone() } else { "/dev/dri/card0" }
@@ -94,6 +94,7 @@ fn child(folder: str, card: str, path: str, patience: u64, scale: Option<i64>)
     needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { Fault }
 {
+    let rest = skjar.Rest.usual().of_env() catch { skjar.BadSeconds { name, value } => fail Fault { msg: "$name=$value is not a number of seconds" } }
     let tty = skjar.open_tty(path) catch { e => fail Fault { msg: "can't open the console: $e" } }
     let u = new_ui(1, 1)?
     let screen = skjar.Screen.open(card, tty) catch { e => fail Fault { msg: e.message() } }
@@ -114,7 +115,7 @@ fn child(folder: str, card: str, path: str, patience: u64, scale: Option<i64>)
         std.sys.Stdio.eprintln("notes: can't keep drafts in $folder")
         s.bare = true
     }
-    let ran = try run(mut screen, mut u, mut s, folder, mut pace, draft, patience * 1_000_000_000)
+    let ran = try run(mut screen, mut u, mut s, folder, mut pace, draft, patience * 1_000_000_000, rest)
     screen.close()
     if draft is .Some(p) {
         // Whoever left was asked. If the display failed, nobody was.
@@ -125,11 +126,11 @@ fn child(folder: str, card: str, path: str, patience: u64, scale: Option<i64>)
     if ran is .Err(e) { fail Fault { msg: e.message() } }
 }
 
-fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, mut s: State, folder: str, mut pace: Pace, draft: Option<str>, patience_ns: u64)
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, mut s: State, folder: str, mut pace: Pace, draft: Option<str>, patience_ns: u64, rest: skjar.Rest)
     needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { skjar.ScreenError }
 {
-    let patience = skjar.Patience.new(patience_ns)
+    let patience = skjar.Patience.new(patience_ns, rest)
     loop {
         let within: Option<u64> = match draft { .Some(path) => keep_draft(mut pace, mut s, path, std.sys.Clock.now()), .None => .None }
         if screen.is_ready() {
@@ -138,7 +139,7 @@ fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, mut s: State, folder: str
         }
         let .Some(events) = screen.next(mut patience, u.is_moving(), within)? else {
             // Somebody typed, so the devices work. They may be thinking.
-            if s.is_unsaved() { patience = skjar.Patience.new(patience_ns); continue }
+            if s.is_unsaved() { patience.extend(); continue }
             std.sys.Stdio.eprintln("notes: no input, ending")
             return
         }

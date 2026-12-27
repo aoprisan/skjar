@@ -63,20 +63,35 @@ pub const GRACE_MS: i32 = 2000
 /// instead; the console is restored once the child is gone, by SIGKILL if it won't go.
 /// SIGKILL to the parent itself can't be guarded against: the console stays as the child left it.
 pub fn supervise(fd: i32, cmd: std.sys.Command) -> Ended
-    needs { Kernel, std.sys.Process, std.sys.Signals }
+    needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Signals }
     fails { std.sys.IoError }
 {
     // Watch first: from here on a signal can't end the parent between saving and restoring.
     let watch = std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
     let saved = Saved.take(fd)
+    let light = Light.find()
+    let bright: Option<u64> = if light is .Some(l) { l.level() } else { .None }
     let ran = try run_watched(cmd, watch)
     let restored = saved.restore(fd)
+    // One that ended by itself has done this. After a crash the panel may be dim or off.
+    let clean = match ran { .Ok(end) => end.0 is .Code { code: 0 }, .Err(_) => false }
+    if !clean {
+        if light is .Some(l) && bright is .Some(was) && l.level() != bright { let _ = l.set(was) }
+        unblank()
+    }
     // The console is back by now; a watcher that fails to close must not hide how the child ended.
     let _ = (try watch.close()).is_ok()
     match move ran {
         .Ok(end) => Ended { exit: end.0, restored, told: end.1 }
         .Err(e) => fail e
     }
+}
+
+/// For a program that died in the dark on an fbdev. A DRM card switches on with the console's text.
+priv fn unblank() needs { Kernel, std.os.Libc } {
+    let fd = std.os.Libc.open("/dev/fb0", 0x80002, 0) catch { std.os.Errno { .. } => return }
+    let _ = (try Kernel.value(fd, FBIOBLANK, 0)).is_ok()
+    let _ = Kernel.close(fd) catch { std.os.Errno { .. } => 0 }
 }
 
 priv fn run_watched(cmd: std.sys.Command, watch: std.sys.SignalWatcher) -> (std.sys.Exit, Option<std.sys.Signal>)

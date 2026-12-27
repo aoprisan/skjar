@@ -23,7 +23,7 @@ HEADLESS = threading.Lock()
 # Where `notes` keeps its files, here and in the guest: a dialog shows the path.
 NOTES = f"{OUT}/notes-files"
 APPS = ["counter", "outputs", "widgets", "notes", "hwtest"]
-MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch"]
+MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch", "i2c-stub", "ktz8866"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
 # Millimetres; the kernel passes on whole centimetres. Sharp enough for 200 percent, but then a program would have too little room: 150.
@@ -38,6 +38,9 @@ mkdir -p /dev/pts; mount -t devpts d /dev/pts
 for m in virtio_dma_buf virtio-gpu virtio_input; do insmod /mod/$m.ko; done
 grep -q touchpad /proc/cmdline && for m in hid uhid hid-multitouch; do insmod /mod/$m.ko; done
 grep -q old_card /proc/cmdline && insmod /mod/cirrusfb.ko mode_option=1024x768-16@60
+# A chip that only remembers what it is told, behind the kernel's real driver for a backlight.
+grep -q backlight /proc/cmdline && insmod /mod/i2c-stub.ko chip_addr=0x11 && insmod /mod/ktz8866.ko &&
+  for b in /sys/bus/i2c/devices/i2c-*; do case "$(cat $b/name)" in "SMBus stub"*) echo ktz8866 0x11 > $b/new_device;; esac; done
 n=0; while [ ! -e /dev/fb0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
 echo 0 > /proc/sys/kernel/printk
 echo 0 > /sys/class/graphics/fbcon/cursor_blink
@@ -65,6 +68,11 @@ SCRIPTS = {
     "tilted": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "over": "counter --screen /dev/fb0 /dev/tty 300 180 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "twice": "counter --screen /dev/dri/card0 /dev/tty 300 auto 200 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "rests": "SKJAR_DIM=6 SKJAR_OFF=12 counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "dims": "SKJAR_DIM=3 SKJAR_OFF=0 counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "old": "SKJAR_DIM=3 SKJAR_OFF=6 counter --screen /dev/fb0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "limited": "SKJAR_DIM=2 SKJAR_OFF=4 counter --screen /dev/dri/card0 /dev/tty 8 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "wrong": "SKJAR_DIM=soon counter --screen /dev/dri/card0 /dev/tty 8 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "bare": "counter --child /dev/dri/card0 /dev/tty 300 0 auto > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
 }
 
@@ -1290,6 +1298,120 @@ def turn(picture, degrees):
     return len(rows[0]), len(rows), b"".join(b"".join(r) for r in rows)
 
 
+DPMS = "cat /sys/class/drm/card0-Virtual-1/dpms"
+BRIGHT = "cat /sys/class/backlight/*/brightness"
+
+
+def waits(t, what, cmd, want, limit=25):
+    try:
+        t.g.until(cmd, want, limit)
+        t.check(what, True)
+    except TimeoutError as e:
+        t.check(f"{what}: {e}", False)
+
+
+def shaded(frame):
+    return (*frame[:2], bytes(v >> 1 for v in frame[2]))
+
+
+def resting(t):
+    """Nobody is there: dim, then off, and back. This guest's display has a backlight of its own."""
+    finger = fingers(t)
+    dark = lambda what: waits(t, what, DPMS, "Off")
+
+    def lit(what, level="1000\n"):
+        t.check(what, "On" in t.g.sh(DPMS) and t.g.sh(BRIGHT) == level)
+
+    t.g.sh("echo 1000 > $(ls /sys/class/backlight/*/brightness)")
+    t.check("the kernel has a backlight, set to 1000", t.g.sh(BRIGHT) == "1000\n")
+    t.start("rests")
+    waits(t, "without input the backlight goes down to a fifth", BRIGHT, "200\n")
+    t.check("the panel is still on, with the same picture", "On" in t.g.sh(DPMS) and t.g.shot("dim") == t.frames["start"])
+    finger(0, "begin", MORE)
+    finger(0, "end")
+    t.logs("a tap while it is dim counts", "n 1, dim false")
+    lit("and it is bright again")
+    dark("then the panel goes off")
+    used = "p=$(pid_of --child); cut -d ' ' -f 14,15 /proc/$p/stat; grep ctxt /proc/$p/status"
+    before = t.g.sh(used)
+    time.sleep(4)
+    t.check("four dark seconds: no CPU time and not one wake-up", "ctxt" in before and t.g.sh(used) == before)
+    # Two fingers, and the first to come is not the last to go.
+    finger(0, "begin", MORE)
+    lit("a touch switches it on, before the finger lifts")
+    finger(1, "begin", MORE)
+    finger(0, "end")
+    finger(1, "end")
+    time.sleep(1)
+    t.check("but presses nothing", "n 2" not in t.g.sh("cat /tmp/log"))
+    finger(0, "begin", MORE)
+    finger(0, "end")
+    t.logs("the next tap does", "n 2, dim false")
+    dark("off again")
+    t.g.press("tab")
+    lit("a key switches it on")
+    t.g.press("tab")
+    t.g.press("ret")
+    time.sleep(1)
+    # The first Tab was dropped, so this one led to the first button.
+    t.check("without doing what it otherwise does", "n 3" not in t.g.sh("cat /tmp/log"))
+    want = render("rested", "%d,%d" % MORE, "%d,%d" % MORE, "tab", "enter")
+    t.sees("the screen agrees", want)
+    dark("off once more")
+    t.g.press("ctrl", "alt", "f2")
+    t.g.until("cat /sys/class/tty/tty0/active", "tty2", 10)
+    lit("Ctrl-Alt-F2 in the dark leads to a console that can be seen")
+    typed, _ = t.g.console("tty2")
+    time.sleep(13)
+    t.check("which takes typing, and stays bright", typed and "On" in t.g.sh(DPMS) and t.g.sh(BRIGHT) == "1000\n")
+    t.g.press("ctrl", "alt", "f1")
+    t.g.until("cat /sys/class/tty/tty0/active", "tty1", 10)
+    t.sees("back again, the UI is whole", want)
+    dark("and rests again")
+    t.kill("KILL", "--child")
+    t.ended(1)
+    lit("after SIGKILL in the dark, the panel is on and as bright as before")
+    t.back("after SIGKILL in the dark")
+
+
+def dozing(t):
+    """No backlight, so the picture itself gets darker. And how resting goes with the other limits."""
+    finger = fingers(t)
+    t.start("dims")
+    t.sees("without a backlight the picture has half of each value", shaded(t.frames["start"]))
+    time.sleep(4)
+    t.check("SKJAR_OFF=0 leaves the panel on", "On" in t.g.sh(DPMS))
+    finger(0, "begin", TOGGLE)
+    finger(0, "end")
+    t.logs("a tap counts", "n 0, dim true")
+    want = render("dozed", "%d,%d" % TOGGLE)
+    t.sees("and is seen in full", want)
+    t.sees("then it is dim again", shaded(want))
+    t.kill("TERM", "--screen")
+    t.ended(143)
+    t.back("after SIGTERM while dim")
+    t.start("limited")
+    waits(t, "off after four seconds", DPMS, "Off")
+    t.ended(0)
+    t.check("the panel is on after the end by itself", "On" in t.g.sh(DPMS))
+    t.back("after ending in the dark")
+    t.start("old")
+    t.sees("an fbdev gets dim, too", shaded(t.frames["start"]))
+    waits(t, "and off", DPMS, "Off")
+    finger(0, "begin", MORE)
+    waits(t, "a touch switches it on", DPMS, "On", 5)
+    finger(0, "end")
+    t.sees("and presses nothing", t.frames["start"])
+    waits(t, "off again", DPMS, "Off")
+    t.kill("KILL", "--child")
+    t.ended(1)
+    t.check("SIGKILL in the dark: the screen is on before anything is typed", "On" in t.g.sh(DPMS))
+    t.back("after SIGKILL in the dark on an fbdev")
+    t.g.type("sh /t/wrong\n")
+    t.ended(1)
+    t.check("a wrong SKJAR_DIM is named", "SKJAR_DIM=soon is not a number" in t.g.sh("cat /tmp/log"))
+
+
 def old_card(t):
     """No DRM at all, only a driver of the old kind, with 16 bits a pixel."""
     size = (1024, 768)
@@ -1339,6 +1461,14 @@ def old_card(t):
     t.kill("KILL", "--child")
     t.ended(1)
     t.back("after SIGKILL to the UI")
+    # Neither QEMU nor the driver's registers tell whether the screen is off; `dozing` sees to that.
+    t.start("rests")
+    time.sleep(14)
+    t.g.press("tab")
+    sees("after the time for being off, a key brings back the same picture")
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
 
 
 def switch(t):
@@ -1502,7 +1632,7 @@ LANES = {
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
     typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], filing: ["virtio-multitouch-pci"], searching: ["virtio-multitouch-pci"], drafts: ["virtio-keyboard-pci"], popups: ["virtio-multitouch-pci"],
-    dense: ["virtio-multitouch-pci", "virtio-tablet-pci"],
+    dense: ["virtio-multitouch-pci", "virtio-tablet-pci"], resting: ["virtio-multitouch-pci"], dozing: ["virtio-multitouch-pci"],
 }
 
 
@@ -1516,7 +1646,7 @@ def direct(vmlinuz, old=False, more="", size=(W, H)):
             "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1" + " old_card" * old + more, *card]
 
 
-KERNEL_ARGS = {tilted: " video=Virtual-1:panel_orientation=left_side_up", touchpad: " touchpad",
+KERNEL_ARGS = {tilted: " video=Virtual-1:panel_orientation=left_side_up", touchpad: " touchpad", resting: " backlight",
                dense: " drm.edid_firmware=Virtual-1:edid/dense.bin"}
 
 
@@ -1552,7 +1682,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, searching, drafts, popups, dense))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, searching, drafts, popups, dense, resting, dozing))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

@@ -393,6 +393,26 @@ Limits:
 - Accents are left out for Latin letters up to U+021B. An accent written as a character of its own isn't, nor are Vietnamese letters. `ß` and `æ` match only themselves.
 - One note at a time, not the whole folder.
 
+## Phase 21: dim, off, and awake again. Done headless and in QEMU, not yet on hardware
+
+- `rest.blood` says when: `Rest { dim_ns, off_ns }`, with 0 for never. `Rest.usual()` is dim after two minutes and off after five. `SKJAR_DIM` and `SKJAR_OFF` set other times, in seconds. `counter`, `widgets` and `notes` use it; it is an argument of `Patience.new`, without which nothing rests. The hardware test stays lit.
+- Dim is a fifth of the backlight's brightness, through `/sys/class/backlight`. Without a backlight, or on a monitor with a cable, the picture is drawn with half of each value instead.
+- Off is the connector's DPMS property, or `FBIOBLANK` on an fbdev. While it is off nothing is drawn, and the program sleeps until there is input.
+- Any key, button, movement or touch wakes it. While it was dim, that input also does what it always does. While it was off, it does nothing else, until every finger and key is up: nobody presses a button they can't see.
+- Input is now whatever a used device reports, also a key that means nothing here. Before, only what caused an event or moved the pointer kept a program going. A laptop's motion sensor doesn't count.
+- Switching to another console, and ending, put the light back first. After a crash the parent does it.
+- `Patience.extend` starts the limit anew and leaves the screen as it is. `Patience.wake` is for a program with something to show.
+
+In QEMU 8.2: the lane `resting` has a backlight, made of the kernel's `ktz8866` driver on `i2c-stub`. It dims, goes off, wakes by touch and by key, switches consoles in the dark, and is killed in the dark. In four dark seconds the UI used no processor time and woke up not once. `dozing` has no backlight, and does the same on the fbdev that the kernel makes for a DRM card. On `old_card`, a real fbdev, only the picture afterwards is checked: neither QEMU nor the driver tells whether the screen is off. Not tried: a mouse or touchpad waking it, and a real panel.
+
+Limits:
+
+- A touch controller that sleeps with its panel can't wake it. Set `SKJAR_OFF=0` there.
+- If several backlights exist, one is chosen by the kernel's order: firmware, platform, raw. It may belong to another panel.
+- Many LCDs give no light at DPMS off, but some leave the backlight on. Then the screen is black, not dark.
+- The programs still end after 60 seconds without input unless told otherwise, so by default they never rest: use 0 as the number of seconds.
+- No lock: whoever touches the screen sees what was there.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

@@ -1,0 +1,101 @@
+namespace skjar
+
+priv const S: u64 = 1_000_000_000
+
+test "rest: dim, then off, and how long until then" {
+    let r = Rest { dim_ns: 120 * S, off_ns: 300 * S }
+    assert r == Rest.usual()
+    assert r.at(0) == .Full && r.left(0) == .Some(120 * S)
+    assert r.at(120 * S - 1) == .Full && r.left(120 * S - 1) == .Some(1)
+    assert r.at(120 * S) == .Dim && r.left(120 * S) == .Some(180 * S)
+    assert r.at(300 * S) == .Dark && r.left(300 * S) == .None && r.at(std.u64.MAX) == .Dark
+}
+
+test "rest: either part can be missing, or both, and off may come first" {
+    assert Rest {}.at(std.u64.MAX) == .Full && Rest {}.left(0) == .None
+    let dims = Rest { dim_ns: 5 }
+    assert dims.at(9) == .Dim && dims.left(9) == .None && dims.left(2) == .Some(3)
+    let goes = Rest { off_ns: 5 }
+    assert goes.at(4) == .Full && goes.left(4) == .Some(1) && goes.at(5) == .Dark
+    let odd = Rest { dim_ns: 9, off_ns: 5 }
+    assert odd.at(6) == .Dark && odd.left(6) == .None && odd.at(20) == .Dark
+}
+
+test "rest: sleeping for as long as `left` says reaches every change, and never too late" {
+    verify.property(seed: 9, trials: 300) { mut t =>
+        let r = Rest { dim_ns: t.uint_span(0, 9), off_ns: t.uint_span(0, 9) }
+        let at: u64 = 0
+        while r.left(at) is .Some(n) {
+            assert n > 0
+            for k in at..at + n { assert r.at(k) == r.at(at) }
+            at += n
+        }
+        r.at(at) == r.at(std.u64.MAX)
+    }
+}
+
+test "waking: a whole tap or key is dropped, the next one isn't" {
+    let w = Waking { on: true }
+    let tap: Vec<Event> = [.Finger, .Down { x: 1, y: 1 }]
+    w.sift(mut tap, true)
+    assert tap.is_empty() && w.on
+    let up: Vec<Event> = [.Up { x: 1, y: 1 }]
+    w.sift(mut up, false)
+    assert up.is_empty() && !w.on
+    let next: Vec<Event> = [.Activate]
+    w.sift(mut next, true)
+    assert next == [Event.Activate]
+}
+
+test "seat: knows what is down, and that something was touched though it means nothing" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert !s.stirred
+    // The key for sound, which causes no event.
+    assert play(mut d, mut s, [(1, 113, 1)]).is_empty()
+    assert s.stirred && s.down == 1
+    let _ = play(mut d, mut s, [(1, 28, 1), (1, 28, 2), (1, 28, 2), (1, 28, 0)])
+    assert s.down == 1
+    s.let_go()
+    // It comes up later.
+    let _ = play(mut d, mut s, [(1, 113, 0)])
+    assert s.down == 0
+    // A pen that is near, and then touches.
+    let _ = play(mut d, mut s, [(1, 0x140, 1)])
+    assert s.down == 0
+    let _ = play(mut d, mut s, [(1, 0x14a, 1)])
+    assert s.down == 1
+    s.stirred = false
+    // A scan code, and a motion sensor.
+    let _ = play(mut d, mut s, [(0, 0, 0), (4, 4, 30), (3, 0, 17), (0, 0, 0)])
+    assert !s.stirred
+}
+
+test "light: finds the one to use, is set in its own steps, and says when it can't be" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        assert Light.find("$root/none").is_none() && Light.find(root).is_none()
+        for (name, kind, max, now) in [("a", "raw", "255", "200"), ("b", "platform", "0", "0"), ("c", "firmware", "15", "10"), ("d", "platform", "100", "?")] {
+            std.sys.Fs.make_dir_all("$root/$name")?
+            std.sys.Fs.write("$root/$name/type", std.bytes.of_str("$kind\n"))?
+            std.sys.Fs.write("$root/$name/max_brightness", std.bytes.of_str("$max\n"))?
+            std.sys.Fs.write("$root/$name/brightness", std.bytes.of_str("$now\n"))?
+        }
+        let .Some(l) = Light.find(root) else { assert false; return }
+        assert l.level() == .Some(10)
+        assert l.set(2) && l.level() == .Some(2) && std.sys.Fs.read_text("$root/c/brightness")? == "2\n"
+        std.sys.Fs.remove_tree("$root/c")?
+        assert !l.set(9) && l.level() == .None
+        assert (Light.find(root) ?? Light { folder: "" }).level() == .Some(200)
+    }
+    assert dimmed(200) == 40 && dimmed(4) == 1 && dimmed(1) == 1 && dimmed(0) == 0
+}
+
+test "shaded: each part of each pixel is halved, and nothing else changes" {
+    let s = Surface.new(3, 1)
+    s.px = [0xffffff, 0x010203, 0x80ff00]
+    let d = s.shaded()
+    assert d.px == [0x7f7f7f, 0x000101, 0x407f00] && d.w == 3 && s.px[0] == 0xffffff
+}
