@@ -46,6 +46,8 @@ namespace skjar
     Edit { edit: Edit }
     /// Ctrl-S. Means nothing to `Ui`: a program that can save does so.
     Save
+    /// Ctrl-F, the same way for finding something.
+    Find
 }
 
 @derive(Copy, Eq, Show) pub enum Key { Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, WordLeft, WordRight, Top, Bottom }
@@ -59,6 +61,8 @@ namespace skjar
     pub panel: u32 = 0x222733
     /// Behind selected text.
     pub chosen: u32 = 0x36599e
+    /// Behind marked parts of a text, and the one of them that matters now.
+    pub mark: u32 = 0x5a4a20, pub found: u32 = 0xa86a00
 }
 
 pub struct Ui<Msg> {
@@ -108,6 +112,8 @@ pub struct Ui<Msg> {
     priv edited: Option<Edited>, priv run: Run
     /// The input's text, caret and anchor before the first edit since the last `show`.
     priv before: Option<(str, u64, u64)>
+    /// What `select` asked for.
+    priv wish: Option<Wish>
     /// Damage from events, painted by the next `show`.
     priv stale: Damage
     /// Toggles and progress bars on their way to a new value.
@@ -123,6 +129,8 @@ pub struct Ui<Msg> {
     /// The press began beside the topmost pop-up.
     priv outside: bool
 }
+
+priv struct Wish { key: str, from: u64, to: u64, keys: bool }
 
 /// A dialog, and where focus and caret were before it opened.
 priv struct Layer { key: str, focus: Option<str>, caret: u64 }
@@ -153,7 +161,7 @@ pub fn Ui.new<Msg>(w: u64, h: u64, move fonts: Fonts) -> Ui<Msg> {
         surface: move surface, theme: Theme {}, fonts: move fonts, face: move face, wanted: 100, given: 100, on_screen_keys: true, board: Board {}, finger: false, touched: false, down: false
         shown: View.new<Msg>(), focus: .None
         pressed: .None, from: (0, 0), held: .None, dragged: false, grabbed: 0, on_bar: false, rolls: Map.new()
-        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, pasts: Map.new(), edited: .None, run: .None, seek: false, column: .None, slid: 0, selecting: false, on_word: false, clip: "", before: .None, stale: move stale, glides: Map.new()
+        swiped: .None, thrown: .None, flung: 0, caret: 0, anchor: 0, pasts: Map.new(), edited: .None, run: .None, seek: false, column: .None, slid: 0, selecting: false, on_word: false, clip: "", before: .None, wish: .None, stale: move stale, glides: Map.new()
         dropped: .None, mark: -1, opened: false, marked: false, layers: [], notes: Map.new(), outside: false
     }
 }
@@ -309,10 +317,12 @@ priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut dam
     } else {
         // Nothing around it scrolls, so the page moves up as a whole, as far as it must.
         v.layout(u.face, area, .Some(room))
-        if lines && !over && v.nodes[i].look.h == .Fill {
-            // One that fills what is left gives way instead, unless little would remain of it.
+        let fills: Option<u64> = .None
+        for k in 0..v.nodes[0].end { if !over && v.nodes[k].kind == .Area && v.nodes[k].look.h == .Fill { fills = .Some(k) } }
+        if fills is .Some(k) {
+            // An area that fills what is left gives way instead, unless little would remain of it.
             v.layout(u.face, room, .Some(room))
-            if v.nodes[i].rect.h < 2 * u.face.body.height() + 2 * u.face.px(PAD) { v.layout(u.face, area, .Some(room)) }
+            if v.nodes[k].rect.h < 2 * u.face.body.height() + 2 * u.face.px(PAD) { v.layout(u.face, area, .Some(room)) }
         }
         let low = v.nodes[i].rect.y + v.nodes[i].rect.h + u.face.px(AROUND)
         let lift = std.num.clamp(low - (room.y + room.h), 0, board.h)
@@ -326,7 +336,53 @@ priv fn Ui.make_room<Msg>(mut u: Ui<Msg>, mut v: View<Msg>, area: IRect, mut dam
 
 priv fn same<Msg>(a: Node<Msg>, b: Node<Msg>) -> bool {
     a.kind == b.kind && a.rect == b.rect && a.seen == b.seen && a.look == b.look && a.on == b.on && a.text == b.text && a.size == b.size
-        && a.value == b.value && a.max == b.max && a.items == b.items
+        && a.value == b.value && a.max == b.max && a.items == b.items && a.marks == b.marks && a.mark == b.mark
+}
+
+priv fn marked_part<Msg>(n: Node<Msg>) -> Option<(u64, u64)> { match n.mark { .Some(m) if m < n.marks.len() => .Some(n.marks[m]), _ => .None } }
+
+/// How far an area must be scrolled to show the line of byte `at`: not at all if it does, or else to the middle.
+priv fn Ui.mark_goal<Msg>(u: Ui<Msg>, n: Node<Msg>, at: u64) -> i64 {
+    let high = u.face.body.height()
+    let top = n.line_of(at).to_i64() * high
+    let room = n.rect.h - 2 * u.face.px(PAD)
+    let goal = roll_by(u, n.key).goal
+    if goal <= top && top + high <= goal + room { goal } else { top - (room - high) / 2 }
+}
+
+/// Gives the focus to the input or area `key` in the next `show`, with what is between bytes `from`
+/// and `to` of its text selected and the caret at `to`. With `keys`, the on-screen keyboard comes up if
+/// a finger was used last; otherwise it goes. Does nothing if there is no such node then, or if it is
+/// below a dialog.
+pub fn Ui.select<Msg>(mut u: Ui<Msg>, key: str, from: u64, to: u64, keys: bool = false) { u.wish = .Some(Wish { key: key.clone(), from, to, keys }) }
+
+/// What is selected in the input or area `key`, as bytes from and to, if it has the focus. Both are the caret if nothing is.
+pub fn Ui.selection<Msg>(u: Ui<Msg>, key: str) -> Option<(u64, u64)> { if u.focus == .Some(key.clone()) { .Some(u.selected()) } else { .None } }
+
+priv fn Ui.fulfil<Msg>(mut u: Ui<Msg>, v: View<Msg>, mut damage: Damage) -> bool {
+    let .Some(w) = std.mem.replace(mut u.wish, .None) else { return false }
+    let at: Option<u64> = .None
+    let floor: u64 = 0
+    for i in 0..v.nodes.len() {
+        if v.nodes[i].key == w.key && v.nodes[i].edits() { at = .Some(i) }
+        if v.nodes[i].pop == .Dialog { floor = i }
+    }
+    let .Some(i) = at else { return false }
+    if i < floor { return false }
+    // An edit under way would put the caret back.
+    u.before = .None
+    u.focus = .Some(w.key.clone())
+    let n = v.nodes[i].text.len()
+    u.put_caret(v.nodes[i].text.floor_char_boundary(std.num.min(w.to, n)))
+    u.anchor = v.nodes[i].text.floor_char_boundary(std.num.min(w.from, n))
+    if find_node(u, u.focus) is .Some(j) { damage.add(u.shown.nodes[j].seen) }
+    u.dropped = .None
+    u.board.open = w.keys && u.on_screen_keys && u.touched
+    if u.board.open {
+        if u.board.page == EDITS { u.turn_page(0) }
+        u.board.fresh = true
+    }
+    true
 }
 
 /// Something is still moving: call `show` again soon, with a later time.
@@ -350,16 +406,23 @@ pub fn Ui.show<Msg>(mut u: Ui<Msg>, move next: View<Msg>, now: Option<u64> = .No
     let damage = std.mem.replace(mut u.stale, Damage.none())
     let was = u.focus.clone()
     u.settle(mut v, now)
+    let wished = u.fulfil(v, mut damage)
     v.grow(u.face.scale)
     let (page, room) = u.make_room(mut v, area, mut damage)
     let limits: Vec<IRect> = []
     for i in 0..v.nodes.len() {
         let moved = false
         if i > 1 && v.nodes[i - 2].pop == .Menu { u.show_mark(v.nodes[i]) }
-        if v.nodes[i].kind == .Area && u.focus == .Some(v.nodes[i].key.clone()) && find_node(u, u.focus) is .Some(j) {
-            // Of another size, it may have lost the caret's line.
-            let (a, b) = (u.shown.nodes[j].rect, v.nodes[i].rect)
-            if a.w != b.w || a.h != b.h { u.aim(v.nodes[i].key, end_of(v.nodes[i], u.face), u.caret_goal(v.nodes[i])) }
+        if v.nodes[i].kind == .Area {
+            let has_focus = u.focus == .Some(v.nodes[i].key.clone())
+            let old = find_node(u, .Some(v.nodes[i].key.clone()))
+            // Of another size, it may have lost the caret's line, or the mark's.
+            let resized = old is .Some(j) && (u.shown.nodes[j].rect.w != v.nodes[i].rect.w || u.shown.nodes[j].rect.h != v.nodes[i].rect.h)
+            if has_focus && (resized || wished) { u.aim(v.nodes[i].key, end_of(v.nodes[i], u.face), u.caret_goal(v.nodes[i])) }
+            if !has_focus && marked_part(v.nodes[i]) is .Some(part) {
+                let same = old is .Some(j) && marked_part(u.shown.nodes[j]) == .Some(part)
+                if resized || !same { u.aim(v.nodes[i].key, end_of(v.nodes[i], u.face), u.mark_goal(v.nodes[i], part.0)) }
+            }
         }
         if v.nodes[i].kind == .List || v.nodes[i].kind == .Scroll || v.nodes[i].kind == .Area {
             moved = u.step_roll(v.nodes[i].key, end_of(v.nodes[i], u.face), now)
@@ -652,6 +715,7 @@ priv fn Ui.handle<Msg: std.Clone>(mut u: Ui<Msg>, e: Event) -> Option<Msg> {
         }
         .Escape => u.leave()
         .Save => .None
+        .Find => .None
     }
 }
 

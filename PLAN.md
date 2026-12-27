@@ -376,6 +376,23 @@ Limits:
 - `notes` running twice doesn't tell the other one. Saving there makes the file anew under its old name.
 - With no note picked, Rename, Delete and Open do nothing.
 
+## Phase 20: search within a note. Done headless and in QEMU, not yet on hardware
+
+- `View.marks` points out parts of a text box's text, and one of them stands out. The box scrolls to that one when it changes, unless the box has the focus: then the caret decides.
+- `Ui.select` gives an input or text box the focus and selects a part of it in the next `show`. `Ui.selection` says what is selected. `Event.Find` is Ctrl-F, and the program's, like Ctrl-S.
+- `notes` has a Find button. A bar with the word, "2 of 9", `<`, `>` and Close takes the place of the title. Enter goes to the next place, and after the last comes the first. Escape or Close goes back to the text, with the place selected.
+- Capitals and accents don't matter: `scoala` finds `Școală`. The search starts at the caret, with the selected word if there is one.
+- When the on-screen keyboard opens for another input of the page, a text box that fills the rest gives way, too. Before, the page moved up.
+- The header's title and state are one above the other now, to make room for the button.
+
+Headless: finding is compared with a second way of doing it on random texts, and the random test sets random marks and selections. In a note of 990 kB each step takes about 25 ms on the development machine, drawing included. In QEMU 8.2, the lane `searching` does it by keyboard and touch.
+
+Limits:
+
+- It finds, but doesn't replace. No whole words only, no "match case".
+- Accents are left out for Latin letters up to U+021B. An accent written as a character of its own isn't, nor are Vietnamese letters. `ß` and `æ` match only themselves.
+- One note at a time, not the whole folder.
+
 ## Known limits today
 
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.

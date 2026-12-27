@@ -41,6 +41,8 @@ pub struct Node<Msg> {
     pub items: Vec<str>
     /// Where each line of an area's text starts and ends, in bytes. `layout` finds them.
     pub lines: Vec<(u64, u64)>
+    /// Parts of an area's text to point out, in order, and the one to bring into view.
+    pub marks: Vec<(u64, u64)>, pub mark: Option<u64>
     pub act: Act<Msg>
     /// What Enter sends in an input.
     pub enter: Option<Msg>
@@ -61,7 +63,7 @@ pub fn View.new<Msg>() -> View<Msg> { View { nodes: [], open: [] } }
 
 priv fn node<Msg>(kind: Kind, key: str, look: Box, text: str, move act: Act<Msg>) -> Node<Msg> {
     Node {
-        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], lines: [], act: move act, enter: .None
+        kind, pop: .None, key: key.clone(), parent: 0, end: 0, look, text: text.clone(), size: .Body, on: false, value: 0, max: 0, items: [], lines: [], act: move act, enter: .None, marks: [], mark: .None
         rect: IRect { x: 0, y: 0, w: 0, h: 0 }, seen: IRect { x: 0, y: 0, w: 0, h: 0 }
     }
 }
@@ -195,6 +197,26 @@ pub fn View.area<Msg>(mut v: View<Msg>, key: str, w: Size, h: Size, text: str, m
     let n = node(.Area, key, Box { w, h }, text, .Edit { make })
     if hint != "" { n.items = [hint.clone()] }
     let _ = add(mut v, move n)
+}
+
+/// Points out parts of the text in the area declared last, each as bytes from and to, in order. Number
+/// `at` stands out, and the area scrolls to it whenever that is another one, unless it has the focus.
+/// Parts that aren't whole characters of the text, or overlap, are left out.
+pub fn View.marks<Msg>(mut v: View<Msg>, parts: [(u64, u64)], at: Option<u64>) {
+    let last = v.nodes.len() - 1
+    assert v.nodes[last].kind == .Area
+    let n = v.nodes[last].text.len()
+    let good: Vec<(u64, u64)> = []
+    let end: u64 = 0
+    v.nodes[last].mark = .None
+    for i in 0..parts.len() {
+        let (a, b) = parts[i]
+        if a < end || a >= b || b > n || !v.nodes[last].text.is_char_boundary(a) || !v.nodes[last].text.is_char_boundary(b) { continue }
+        if at == .Some(i) { v.nodes[last].mark = .Some(good.len()) }
+        good.push((a, b))
+        end = b
+    }
+    v.nodes[last].marks = move good
 }
 
 /// Finds the lines of an area's text, once it is as wide as it will be. Beside them is always room for

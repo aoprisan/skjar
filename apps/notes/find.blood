@@ -1,0 +1,105 @@
+/// Finding words in a text, whether they are written with capitals and accents or not. Pure.
+namespace notes
+
+@derive(Eq) struct Search {
+    on: bool = false, what: str = ""
+    /// Every place, in order, as bytes from and to; and the one to look at.
+    hits: Vec<(u64, u64)> = [], at: Option<u64> = .None
+    /// Where the search began: the first place from there on is the one to look at.
+    from: u64 = 0
+}
+
+/// The plain small letter for a Latin one with whatever is on it, so that `scoala` finds `Școală`.
+fn plain(c: u32) -> u32 {
+    if c < 128 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
+    // Greek and Cyrillic: only capitals.
+    if (c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f) { return c + 32 }
+    if c >= 0x400 && c <= 0x40f { return c + 80 }
+    if c < 0xc0 || c > 0x21b { return c }
+    let small = if c >= 0xc0 && c <= 0xde && c != 0xd7 { c + 32 } else { c }
+    match small {
+        x if x < 0xe0 => x
+        x if x <= 0xe5 => 97
+        0xe7 => 99
+        x if x >= 0xe8 && x <= 0xeb => 101
+        x if x >= 0xec && x <= 0xef => 105
+        0xf1 => 110
+        x if (x >= 0xf2 && x <= 0xf6) || x == 0xf8 => 111
+        x if x >= 0xf9 && x <= 0xfc => 117
+        x if x == 0xfd || x == 0xff => 121
+        x if x < 0x100 => x
+        x if x <= 0x105 => 97
+        x if x <= 0x10d => 99
+        x if x <= 0x111 => 100
+        x if x <= 0x11b => 101
+        x if x <= 0x123 => 103
+        x if x <= 0x127 => 104
+        x if x <= 0x131 => 105
+        x if x <= 0x133 => x
+        x if x <= 0x135 => 106
+        x if x <= 0x138 => 107
+        x if x <= 0x142 => 108
+        x if x <= 0x148 => 110
+        x if x < 0x14c => x
+        x if x <= 0x151 => 111
+        x if x < 0x154 => x
+        x if x <= 0x159 => 114
+        x if x <= 0x161 => 115
+        x if x <= 0x167 => 116
+        x if x <= 0x173 => 117
+        x if x <= 0x175 => 119
+        x if x <= 0x178 => 121
+        x if x <= 0x17e => 122
+        x if x == 0x218 || x == 0x219 => 115
+        x if x == 0x21a || x == 0x21b => 116
+        x => x
+    }
+}
+
+priv fn long(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// Every place of `what`, none overlapping another.
+fn find_all(text: str, what: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let want: Vec<u32> = []
+    for c in what.chars() { want.push(plain(c)) }
+    if want.is_empty() { return out }
+    let (all, starts) = (Vec<u32>.new(), Vec<u64>.new())
+    let at: u64 = 0
+    for c in text.chars() {
+        all.push(plain(c))
+        starts.push(at)
+        at += long(c)
+    }
+    starts.push(at)
+    let i: u64 = 0
+    while i + want.len() <= all.len() {
+        let k: u64 = 0
+        while k < want.len() && all[i + k] == want[k] { k += 1 }
+        if k == want.len() { out.push((starts[i], starts[i + k])); i += k } else { i += 1 }
+    }
+    out
+}
+
+/// Searches anew, after the text or the word changed.
+fn Search.look(mut f: Search, text: str) {
+    f.hits = find_all(text, f.what)
+    f.at = if f.hits.is_empty() { .None } else { .Some(0) }
+    for i in 0..f.hits.len() { if f.hits[i].0 >= f.from { f.at = .Some(i); break } }
+}
+
+/// To the next place, or the one before. After the last comes the first.
+fn Search.step(mut f: Search, back: bool) {
+    let n = f.hits.len()
+    let .Some(i) = f.at else { return }
+    let to = if back { (i + n - 1) % n } else { (i + 1) % n }
+    f.at = .Some(to)
+    f.from = f.hits[to].0
+}
+
+fn Search.place(f: Search) -> Option<(u64, u64)> { match f.at { .Some(i) => .Some(f.hits[i]), .None => .None } }
+
+fn Search.says(f: Search) -> str {
+    if f.what == "" { return "" }
+    match f.at { .Some(i) => "${i + 1} of ${f.hits.len()}", .None => "Not found" }
+}

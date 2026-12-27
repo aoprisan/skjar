@@ -210,6 +210,16 @@ priv fn Ui.paint_input<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>)
     u.surface.clip = was
 }
 
+/// The first mark that ends after byte `at`.
+priv fn Node.first_mark<Msg>(n: Node<Msg>, at: u64) -> u64 {
+    let (low, high) = (0u64, n.marks.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if n.marks[mid].1 <= at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
 priv fn Ui.paint_area<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) {
     u.surface.frame(r, u.face.px(8), u.face.px(2), u.theme.field, ring)
     let (pad, high, wide) = (u.face.px(PAD), u.face.body.height(), u.shown.nodes[i].line_room(u.face))
@@ -227,6 +237,13 @@ priv fn Ui.paint_area<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) 
         let y = top + k.to_i64() * high
         let (a, b) = u.shown.nodes[i].lines[k]
         let last = u.shown.nodes[i].line_end(k)
+        for m in u.shown.nodes[i].first_mark(a)..u.shown.nodes[i].marks.len() {
+            let (p, q) = u.shown.nodes[i].marks[m]
+            if p >= b { break }
+            let left = u.face.body.width(u.shown.nodes[i].text[a..std.num.max(p, a)])
+            let right = u.face.body.width(u.shown.nodes[i].text[a..std.num.min(q, b)])
+            u.surface.fill_rect(IRect { x: x + left, y, w: right - left, h: high }, if u.shown.nodes[i].mark == .Some(m) { u.theme.found } else { u.theme.mark })
+        }
         if ring.is_some() && from <= last && to > a && from < to {
             let left = u.face.body.width(u.shown.nodes[i].text[a..std.num.max(from, a)])
             // A little more where the end of the line is selected, too.

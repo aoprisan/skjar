@@ -2,7 +2,7 @@ namespace skjar
 
 @derive(Eq, Show) priv enum Said { Slid { to: i64 }, Chose { at: u64 }, Wrote { to: str }, Ticked { at: u64 }, Go, Ask, No, Paced { at: u64 }, Did { at: u64 } }
 
-@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", secret: bool = false, lines: bool = false, hint: str = "", speed: Option<u64> = .Some(1) }
+@derive(Eq, Show) priv struct Form { v: i64 = 40, chosen: Option<u64> = .Some(1), text: str = "abc", on: Vec<bool> = [true, false], rows: u64 = 20, more: bool = false, tall: bool = false, ask: bool = false, note: str = "", secret: bool = false, lines: bool = false, hint: str = "", speed: Option<u64> = .Some(1), marks: Vec<(u64, u64)> = [], mark: Option<u64> = .None }
 
 priv const ROWS: [str; 20] = [
     "Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"
@@ -38,7 +38,7 @@ priv fn parts(s: Form, mut v: View<Said>) {
         v.list("list", .Fill, .Px { n: 120 }, ROWS[0..s.rows], s.chosen, { at => .Chose { at } })
         v.checks("checks", ["One", "Two"], s.on, { at => .Ticked { at } })
         if s.more { v.button("go", "Go", .Go) }
-        if s.lines { v.area("input", .Px { n: 120 }, .Px { n: 80 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
+        if s.lines { v.area("input", .Px { n: 120 }, .Px { n: 80 }, s.text, { move to => .Wrote { to: move to } }, s.hint); v.marks(s.marks, s.mark) }
         else if s.secret { v.password("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
         else { v.input("input", .Px { n: 120 }, s.text, { move to => .Wrote { to: move to } }, s.hint) }
         if s.more { v.menu("do", .Fit, "More", ["Ask", "Second", "Third", "Fourth"], { at => .Did { at } }) }
@@ -306,6 +306,13 @@ test "after any events, partial repaints equal one full repaint" {
                 // Now and then the program opens or closes something by itself.
                 if t.uint_span(0, 9) == 0 { s.ask = !s.ask }
                 if t.uint_span(0, 9) == 0 { s.note = "Note ${t.uint_span(0, 3)}" }
+                // Any marks, also ones that make no sense.
+                if t.uint_span(0, 3) == 0 {
+                    s.marks = []
+                    for _ in 0..t.uint_span(0, 5) { s.marks.push((t.uint_span(0, 50), t.uint_span(0, 60))) }
+                    s.mark = if t.uint_span(0, 2) == 0 { .None } else { .Some(t.uint_span(0, 5)) }
+                }
+                if t.uint_span(0, 9) == 0 { u.select("input", t.uint_span(0, 50), t.uint_span(0, 50), t.uint_span(0, 1) == 1) }
                 // Mostly in the middle of a glide.
                 now = if t.uint_span(0, 5) == 0 { .None } else { .Some((now ?? 0) + t.uint_span(0, 1200) * MS) }
                 let _ = show_form(mut u, s, now)
@@ -363,6 +370,7 @@ test "goldens" {
         if !golden("edits", ["hold:80,35", "slide:80,35", "tap:60,256"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.input("a", .Fill, "Some words here", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("edits") }
         if !golden("area", ["tab", "top", "select:down", "select:down"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Some lines are long, and so they wrap.\nOthers aren't.\n\nToo many scroll.", { move to => .Wrote { to: move to } }) } })? { bad.push("area") }
         if !golden("area-keys", ["tap:60,40"], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Dear all,\n\nthis is fine.", { move to => .Wrote { to: move to } }) } }, 480, 320)? { bad.push("area-keys") }
+        if !golden("marks", [], { mut v => v.col("r", Box { pad: 20, gap: 12 }) { mut v => v.area("a", .Fill, .Px { n: 100 }, "Some lines are long, and so they wrap.\nOthers aren't.", { move to => .Wrote { to: move to } }); v.marks([(5, 10), (24, 36), (39, 45)], .Some(1)) } })? { bad.push("marks") }
         assert bad == Vec<str>.new()
     }
 }

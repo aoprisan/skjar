@@ -27,12 +27,14 @@ fn new_ui(w: u64, h: u64) -> skjar.Ui<Msg> needs { std.sys.Fs } fails { Fault } 
 
 /// Takes one event, with the jobs it causes. False means that this was the end.
 fn take(mut u: skjar.Ui<Msg>, mut s: State, folder: str, e: skjar.Event) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let msg = if e == .Escape && !u.wants_escape() { Option.Some(Msg.Leave) }
+    let msg = if e == .Escape && !u.wants_escape() { Option.Some(if s.search.on { Msg.Close } else { Msg.Leave }) }
+        else if e == .Find && s.ask == .None { Option.Some(Msg.Look) }
         else if e == .Save && s.ask == .None { Option.Some(Msg.Save) }
         else if e == .Save && s.ask == .Name { Option.Some(Msg.Name) }
         else if e == .Save && s.ask == .Rename { Option.Some(Msg.NewName) }
         else { u.event(e) }
-    while msg is .Some(m) {
+    while msg is .Some(got) {
+        let m = if got == .Look { look_from(u, s) } else { got.clone() }
         let job = update(mut s, m)
         match m {
             // For the tests in QEMU. What people write is nobody else's business.
@@ -47,7 +49,19 @@ fn take(mut u: skjar.Ui<Msg>, mut s: State, folder: str, e: skjar.Event) -> bool
         if job == .Some(.Leave) { return false }
         msg = match job { .Some(j) => perform(folder, j), .None => .None }
     }
+    match std.mem.replace(mut s.go, .None) {
+        .None => {}
+        .Search => u.select("what", 0, s.search.what.len(), true)
+        .Text { from, to } => u.select(s.key(), from, to)
+    }
     true
+}
+
+/// Begins at the caret, and with the word that is selected.
+fn look_from(u: skjar.Ui<Msg>, s: State) -> Msg {
+    let .Some((from, to)) = u.selection(s.key()) else { return .Find { from: 0, word: "" } }
+    let word = if to - from <= 100 && !s.text[from..to].contains("\n") { s.text[from..to].clone() } else { "" }
+    .Find { from, word }
 }
 
 fn headless(folder: str, w: u64, h: u64, events: [skjar.Event]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {

@@ -38,6 +38,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 | `apps/hwtest/ui.blood` | The pages. Pure |
 | `apps/hwtest/main.blood` | Which process does what, and the UI's loop |
 | `apps/notes/page.blood` | The page, its dialogs, and which `Job` a message causes. Pure |
+| `apps/notes/find.blood` | Finding a word, whatever its capitals and accents. Pure |
 | `apps/notes/draft.blood` | What a draft holds, and when to write it. Pure |
 | `apps/notes/store.blood` | Does the jobs: notes and drafts as files, never over another program's change unasked |
 | `apps/notes/main.blood` | Its loop, and headless runs, which save for real, without drafts: give them a `--folder` |
@@ -77,3 +78,5 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 28. **`Node.lines` belongs to `Node.text`** and the width of an area: whatever changes either calls `wrap`. A caret where a long word breaks is in the later line, and `line_end` keeps out of it.
 29. An area scrolls to its caret only when that moves (`Ui.seek`) or the area changes size. Otherwise the wheel couldn't leave it.
 30. **An edit is noted by the `show` after it** (`note_edits`), from the text the program shows then. All edits go through `Ui.replace`; a caret moved by anything else sets `run` to `.None`.
+31. **Only the next `show` carries out `Ui.select`**, on the text that is shown then. A program's state is pure, so `notes` leaves the wish in `State.go` for its loop.
+32. An area scrolls to its current mark only when that changes or the area's size does, and never while it has the focus.

@@ -1,0 +1,134 @@
+namespace skjar
+
+/// 40 lines of 8 bytes, "line 00\n" and so on.
+priv fn many() -> str {
+    let out = ""
+    for i in 0u64..40 { out.push("line ${i / 10}${i % 10}\n") }
+    out
+}
+
+/// Line `k` is in view, whole.
+priv fn sees_line(u: Ui<Said>, k: u64) -> bool {
+    let i = field(u)
+    let high = u.face.body.height()
+    let top = k.to_i64() * high - scroll_of(u, i)
+    top >= 0 && top + high <= u.shown.nodes[i].rect.h - 2 * PAD
+}
+
+test "marks: parts that aren't whole characters, overlap or lie outside are left out" {
+    let v = View.new<Said>()
+    v.area("a", .Fill, .Fill, "aăb cd", { move to => .Wrote { to: move to } })
+    // ă is bytes 1 and 2.
+    v.marks([(0, 2), (2, 3), (1, 3), (0, 1), (3, 3), (4, 3), (3, 4), (5, 9), (5, 7), (99, 100)], .Some(8))
+    assert v.nodes[0].marks == [(1, 3), (3, 4), (5, 7)] && v.nodes[0].mark == .Some(2)
+    v.marks([(0, 2)], .Some(0))
+    assert v.nodes[0].marks.is_empty() && v.nodes[0].mark == .None
+}
+
+test "marks: the area scrolls to the current one when it changes, the wheel may leave it, and one in view moves nothing" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form { text: many(), lines: true, marks: [(8, 12), (160, 164), (168, 172)], mark: .Some(0) }
+        let _ = show_form(mut u, s)
+        assert u.focus == .None && scroll_of(u, field(u)) == 0
+        s.mark = .Some(1)
+        let _ = show_form(mut u, s)
+        assert sees_line(u, 20)
+        let was = scroll_of(u, field(u))
+        s.mark = .Some(2)
+        let _ = show_form(mut u, s)
+        assert sees_line(u, 21) && scroll_of(u, field(u)) == was
+        let (x, y) = (u.shown.nodes[field(u)].rect.x + 9, u.shown.nodes[field(u)].rect.y + 9)
+        let _ = act_out(mut u, mut s, ["wheel:$x,$y,9"])
+        assert scroll_of(u, field(u)) < was && !sees_line(u, 21)
+        let _ = show_form(mut u, s)
+        assert !sees_line(u, 21)
+        // With the focus, the caret decides.
+        u.select("input", 0, 0)
+        let _ = show_form(mut u, s)
+        s.mark = .Some(1)
+        let _ = show_form(mut u, s)
+        assert scroll_of(u, field(u)) == 0 && sees_caret(u)
+    }
+}
+
+test "select: gives the focus, the caret comes into view, and typing replaces what is selected" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form { text: many(), lines: true }
+        let _ = show_form(mut u, s)
+        assert u.selection("input") == .None
+        u.select("input", 240, 244)
+        let _ = show_form(mut u, s)
+        assert u.selection("input") == .Some((240, 244)) && sees_caret(u) && !u.board.open
+        let _ = act_out(mut u, mut s, ["type:x"])
+        assert s.text.starts_with("${many()[0..240]}x 30\n") && s.text.len() == many().len() - 3
+        let _ = act_out(mut u, mut s, ["undo"])
+        assert s.text == many()
+        // Past the end, and inside of a character.
+        s.text = "aă"
+        u.select("input", 2, 99)
+        let _ = show_form(mut u, s)
+        assert u.selection("input") == .Some((1, 3))
+        // Asked for once, done once.
+        let _ = act_out(mut u, mut s, ["left"])
+        assert u.selection("input") == .Some((1, 1))
+        u.select("nobody", 0, 1)
+        u.select("list", 0, 1)
+        let _ = show_form(mut u, s)
+        assert u.focus == .Some("input")
+        let _ = show_form(mut u, Form { rows: 3 })
+        assert u.selection("list") == .None
+    }
+}
+
+test "select: nothing below a dialog, but what is in it; and the keyboard comes only after a finger" {
+    provide { std.sys.SystemFs } {
+        let u = form_ui()?
+        let s = Form { ask: true }
+        let _ = show_form(mut u, s)
+        let was = u.focus.clone()
+        u.select("input", 0, 1, true)
+        let _ = show_form(mut u, s)
+        assert u.focus == was && !u.board.open
+        u.select("reason", 0, 2, true)
+        let _ = show_form(mut u, s)
+        assert u.selection("reason") == .Some((0, 2)) && !u.board.open
+        s.ask = false
+        let _ = show_form(mut u, s)
+        let r = u.rect_of("input") ?? IRect { x: 0, y: 0, w: 0, h: 0 }
+        let _ = act_out(mut u, mut s, ["tap:${r.x + 9},${r.y + 9}"])
+        assert u.board.open
+        u.select("input", 0, 1)
+        let _ = show_form(mut u, s)
+        assert !u.board.open
+        u.select("input", 0, 1, true)
+        let _ = show_form(mut u, s)
+        assert u.board.open && u.selection("input") == .Some((0, 1))
+    }
+}
+
+priv fn titled(mut v: View<Said>) {
+    v.col("r", Box { w: .Fill, h: .Fill, pad: 10, gap: 8 }) { mut v =>
+        v.input("a", .Fill, "Text", { move to => .Wrote { to: move to } })
+        v.area("b", .Fill, .Fill, "One\nTwo\nThree\nFour\nFive\nSix\nSeven", { move to => .Wrote { to: move to } })
+        v.marks([(28, 33)], .Some(0))
+    }
+}
+
+test "a page with an area that fills it gives way as a whole when another input's keyboard opens" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Said>(480, 320, inter()?)
+        show_bare(mut u, titled)
+        let before = (u.rect_of("b") ?? IRect { x: 0, y: 0, w: 0, h: 0 }).h
+        for e in events_of("tap:60,30") ?? [] { let _ = u.event(e) }
+        show_bare(mut u, titled)
+        assert u.board.open
+        let b = u.rect_of("b") ?? IRect { x: 0, y: 0, w: 0, h: 0 }
+        assert (u.rect_of("a") ?? b).y == 10 && b.h < before && b.y + b.h <= (u.board.at ?? b).y
+        // The mark, on the last line, is still in view.
+        let i = find_node(u, .Some("b")) ?? 0
+        let high = u.face.body.height()
+        assert scroll_of(u, i) > 0 && 7 * high - scroll_of(u, i) <= b.h - 2 * PAD
+    }
+}

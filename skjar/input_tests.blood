@@ -89,6 +89,13 @@ test "keys: tab, enter, escape, repeats, shift and caps" {
         == [Event.Char { c: 65, again: false }, .Char { c: 49, again: false }, .Char { c: 97, again: false }]
 }
 
+test "keys: ctrl-s and ctrl-f are the program's, once per press, and type nothing" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert play(mut d, mut s, [(1, 29, 1), (1, 31, 1), (1, 31, 2), (1, 31, 0), (1, 33, 1), (1, 33, 2), (1, 33, 0), (1, 29, 0), (1, 33, 1)])
+        == [Event.Save, .Find, .Char { c: 102, again: false }]
+}
+
 test "every printable ASCII character has a key" {
     let seen: Set<u32> = Set.new()
     for code in 0..256 { for shift in [false, true] {

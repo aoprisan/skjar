@@ -1008,7 +1008,7 @@ def filing(t):
         got = t.g.sh(f"cat {NOTES}/{name}.txt; echo .")
         t.check(f"{what}: {got!r}", got.replace("\r", "") == f"{text}.\n")
 
-    page, new, load, save = (300, 200), (432, 46), (508, 46), (585, 46)
+    new, load, save = (381, 46), (451, 46), (585, 46)
     t.start("page")
     tap(300, 150)
     types("milk")
@@ -1070,6 +1070,62 @@ def filing(t):
     t.check(f"its file is gone: {got!r}", ".txt" not in got)
     t.g.press("esc")
     t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
+def searching(t):
+    """Finding a word in a note, by keyboard and finger."""
+    size = SIZES[searching]
+    finger = fingers(t, size)
+    done = []
+
+    def frame(name):
+        return render(name, *done, app="notes", size=size)
+
+    def tap(*at):
+        finger(0, "begin", at)
+        finger(0, "end")
+        done.append(f"tap:{at[0]},{at[1]}")
+
+    def key(word, *names):
+        t.g.press(*names)
+        done.append(word)
+
+    def types(text):
+        t.g.type(text)
+        done.append(f"type:{text}")
+
+    find, back, on = (519, 46), (480, 46), (523, 46)
+    t.start("page")
+    key("backtab", "shift", "tab")
+    for n in range(24):
+        types(f"{n} milk" if n % 8 == 3 else f"{n}")
+        key("enter", "ret")
+    key("top", "ctrl", "home")
+    key("find", "ctrl", "f")
+    types("mil")
+    t.sees("Ctrl-F finds the first of three", frame("searching0"))
+    key("enter", "ret")
+    key("enter", "ret")
+    t.sees("Enter goes on, and the text scrolls there", frame("searching1"))
+    tap(*on)
+    t.sees("after the last comes the first", frame("searching2"))
+    tap(*back)
+    t.sees("and before the first the last", frame("searching3"))
+    key("escape", "esc")
+    t.sees("Escape leaves the word selected", frame("searching4"))
+    types("x")
+    t.sees("typing replaces it", frame("searching5"))
+    tap(*find)
+    t.sees("after a finger, the keyboard comes and the text gives way", frame("searching6"))
+    types("zz")
+    t.sees("what isn't there isn't found", frame("searching7"))
+    key("escape", "esc")
+    key("escape", "esc")
+    t.sees("a second Escape asks to save, and the page is back", frame("searching8"))
+    t.g.press("tab")
+    t.g.press("ret")
     t.ended(0)
     t.back("after Escape")
 
@@ -1445,12 +1501,12 @@ LANES = {
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
     turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [], small: ["virtio-multitouch-pci"],
-    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], filing: ["virtio-multitouch-pci"], drafts: ["virtio-keyboard-pci"], popups: ["virtio-multitouch-pci"],
+    typing: ["virtio-multitouch-pci"], writing: ["virtio-multitouch-pci"], filing: ["virtio-multitouch-pci"], searching: ["virtio-multitouch-pci"], drafts: ["virtio-keyboard-pci"], popups: ["virtio-multitouch-pci"],
     dense: ["virtio-multitouch-pci", "virtio-tablet-pci"],
 }
 
 
-SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), filing: (640, 360), drafts: (640, 360), popups: (640, 480)}
+SIZES = {small: (640, 360), typing: (640, 360), writing: (640, 360), filing: (640, 360), searching: (640, 360), drafts: (640, 360), popups: (640, 480)}
 
 
 def direct(vmlinuz, old=False, more="", size=(W, H)):
@@ -1496,7 +1552,7 @@ def main():
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, drafts, popups, dense))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad, small, typing, writing, filing, searching, drafts, popups, dense))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

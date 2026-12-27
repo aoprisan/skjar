@@ -1,0 +1,80 @@
+namespace notes
+
+test "finding: capitals and accents don't matter, places are whole characters, and none overlap" {
+    assert find_all("Școală, SCOALA; şcoala scoal", "scoala") == [(0, 8), (10, 16), (18, 25)]
+    assert find_all("scoala", "ȘCOALĂ") == [(0, 6)]
+    assert find_all("aaaaa", "aa") == [(0, 2), (2, 4)]
+    assert find_all("ab\ncd", "b\nc") == [(1, 4)]
+    assert find_all("Łódź žluťoučký Ærø", "lodz") == [(0, 7)]
+    assert find_all("ПРИВЕТ Ελλάδα 😀x", "привет") == [(0, 12)]
+    assert find_all("x😀x", "😀") == [(1, 5)]
+    for (text, what) in [("", "a"), ("a", ""), ("a", "ab"), ("", "")] { assert find_all(text, what).is_empty() }
+}
+
+test "finding: every place holds the word, and all that is left out doesn't" {
+    let some: [str; 8] = ["a", "ă", "Ă", "b", " ", "ș", "S", "\n"]
+    verify.property(seed: 5, trials: 400) { mut t =>
+        let (text, what) = ("", "")
+        for _ in 0..t.uint_span(0, 30) { text.push(some[t.uint_span(0, 7)]) }
+        for _ in 0..t.uint_span(1, 3) { what.push(some[t.uint_span(0, 7)]) }
+        let end: u64 = 0
+        for (a, b) in find_all(text, what) {
+            assert a >= end && !flat(text[end..a].clone()).contains(flat(what)) && flat(text[a..b].clone()) == flat(what)
+            end = b
+        }
+        !flat(text[end..text.len()].clone()).contains(flat(what))
+    }
+}
+
+/// The same for these few letters, in another way.
+priv fn flat(s: str) -> str { s.replace("ă", "a").replace("Ă", "a").replace("ș", "s").replace("S", "s") }
+
+test "search: starts at the caret, goes round both ways, and says where it is" {
+    let f = Search { on: true, what: "a", from: 3 }
+    f.look("a a a")
+    assert f.place() == .Some((4, 5)) && f.says() == "3 of 3"
+    f.step(false)
+    assert f.says() == "1 of 3"
+    f.step(true)
+    assert f.says() == "3 of 3"
+    f.from = 5
+    f.look("a a a")
+    assert f.says() == "1 of 3"
+    f.what = "b"
+    f.look("a a a")
+    f.step(false)
+    assert f.place() == .None && f.says() == "Not found"
+    f.what = ""
+    f.look("a a a")
+    assert f.says() == "" && f.place() == .None
+}
+
+test "search: a longer word stays at the same place if it can, edits are searched anew, and closing selects the place" {
+    let s = State {}
+    let _ = update(mut s, .Wrote { text: "one or only one" })
+    let _ = update(mut s, .Find { from: 0, word: "" })
+    assert s.search.on && s.go == .Search
+    s.go = .None
+    let _ = update(mut s, .What { what: "on" })
+    let _ = update(mut s, .Forth)
+    assert s.search.place() == .Some((7, 9))
+    let _ = update(mut s, .What { what: "onl" })
+    assert s.search.place() == .Some((7, 10)) && s.search.says() == "1 of 1"
+    let _ = update(mut s, .What { what: "on" })
+    assert s.search.place() == .Some((7, 9))
+    let _ = update(mut s, .Prior)
+    assert s.search.place() == .Some((0, 2))
+    let _ = update(mut s, .Wrote { text: "on" })
+    assert s.search.says() == "1 of 1"
+    let _ = update(mut s, .Close)
+    assert !s.search.on && s.go == .Text { from: 0, to: 2 }
+}
+
+test "search: it ends with the note, and a word that was selected is searched for" {
+    let s = State {}
+    let _ = update(mut s, .Wrote { text: "one two one" })
+    let _ = update(mut s, .Find { from: 8, word: "one" })
+    assert s.search.what == "one" && s.search.says() == "2 of 2"
+    let _ = update(mut s, .Loaded { name: "b", text: "one" })
+    assert !s.search.on && s.go == .None
+}

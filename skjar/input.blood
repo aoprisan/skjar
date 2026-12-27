@@ -411,6 +411,7 @@ priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
             44 => .Some(if s.held(LSHIFT | RSHIFT) { .Redo } else { .Undo }), _ => .None }
         if edit is .Some(edit) { out.push(.Edit { edit }) }
         if code == 31 && !again { out.push(.Save) }
+        if code == 33 && !again { out.push(.Find) }
         let word: Option<Key> = match code { 105 => .Some(.WordLeft), 106 => .Some(.WordRight), 102 => .Some(.Top), 107 => .Some(.Bottom), _ => .None }
         if word is .Some(key) { out.push(if s.held(LSHIFT | RSHIFT) { .Select { key } } else { .Key { key } }) }
     }

@@ -3,6 +3,8 @@ namespace notes
 
 @derive(Eq) enum Msg {
     Wrote { text: str }, New, Open, Save, Leave
+    /// `Look` is the button, and `Find` what the loop makes of it: it knows the caret and what is selected.
+    Look, Find { from: u64, word: str }, What { what: str }, Forth, Prior, Close
     /// In the dialogs.
     Named { name: str }, Name, Replace, Other, Keep, Discard, Pick { at: u64 }, Load, Cancel
     Rename, NewName, Delete, Gone
@@ -21,6 +23,9 @@ namespace notes
 /// What goes on once the text is saved or given up.
 @derive(Copy, Eq, Show) enum Next { Stay, New, Open, Leave }
 
+/// Where the focus should go, which only the loop can do.
+@derive(Copy, Eq, Show) enum Go { None, Search, Text { from: u64, to: u64 } }
+
 @derive(Eq) struct State {
     text: str = "", name: str = ""
     /// What the file held when it was last read or written.
@@ -33,22 +38,45 @@ namespace notes
     bare: bool = false
     /// The note to rename or delete, and then the one to pick in the list.
     target: str = ""
+    search: Search = Search {}, go: Go = .None
     names: Vec<str> = [], picked: Option<u64> = .None
 }
 
 fn State.is_unsaved(s: State) -> bool { s.text != s.saved }
 
+/// The key of the text's box.
+fn State.key(s: State) -> str { "text-${s.count}" }
+
+/// In place of the title and buttons, so that the text keeps its room.
+priv fn search_bar(f: Search, mut v: skjar.View<Msg>) {
+    v.row("search", skjar.Box { w: .Fill, gap: 8 }) { mut v =>
+        v.input("what", .Fill, f.what, { move what => .What { what: move what } }, "Find")
+        v.on_enter(.Forth)
+        v.label("where", f.says(), .Small)
+        v.button("prior", "<", .Prior)
+        v.button("forth", ">", .Forth)
+        v.button("close", "Close", .Close)
+    }
+}
+
 fn draw(s: State, folder: str, mut v: skjar.View<Msg>) {
     v.col("root", skjar.Box { pad: 24, gap: 14 }) { mut v =>
-        v.row("head", skjar.Box { w: .Fill, gap: 14 }) { mut v =>
-            v.label("title", if s.name == "" { "New note" } else { s.name.clone() }, .Title)
-            v.row("space", skjar.Box { w: .Fill }) { _ => }
-            v.label("state", if s.is_unsaved() { if s.bare { "Not saved, no draft" } else { "Not saved" } } else if s.name != "" { "Saved" } else { "" }, .Small)
-            v.button("new", "New", .New)
-            v.button("open", "Open", .Open)
-            v.button("save", "Save", .Save)
+        if s.search.on { search_bar(s.search, mut v) } else {
+            v.row("head", skjar.Box { w: .Fill, gap: 6 }) { mut v =>
+                v.col("titles", skjar.Box { w: .Fill }) { mut v =>
+                    v.label("title", if s.name == "" { "New note" } else { s.name.clone() }, .Title)
+                    v.label("state", if s.is_unsaved() { if s.bare { "Not saved, no draft" } else { "Not saved" } } else if s.name != "" { "Saved" } else { "" }, .Small)
+                }
+                v.row("buttons", skjar.Box { gap: 8 }) { mut v =>
+                    v.button("new", "New", .New)
+                    v.button("open", "Open", .Open)
+                    v.button("find", "Find", .Look)
+                    v.button("save", "Save", .Save)
+                }
+            }
         }
-        v.area("text-${s.count}", .Fill, .Fill, s.text, { move text => .Wrote { text: move text } }, "Write something")
+        v.area(s.key(), .Fill, .Fill, s.text, { move text => .Wrote { text: move text } }, "Write something")
+        if s.search.on { v.marks(s.search.hits, s.search.at) }
     }
     let look = skjar.Box { w: .Px { n: 340 }, pad: 20, gap: 14 }
     let half = skjar.Box { w: .Fill, gap: 14 }
@@ -173,7 +201,31 @@ priv fn go_on(mut s: State) -> Option<Job> {
 
 fn update(mut s: State, m: Msg) -> Option<Job> {
     match m {
-        .Wrote { text } => { s.text = text.clone(); .None }
+        .Wrote { text } => {
+            s.text = text.clone()
+            if s.search.on { s.search.look(s.text) }
+            .None
+        }
+        .Look => .None
+        .Find { from, word } => {
+            if word != "" { s.search.what = word.clone() }
+            s.search.from = from
+            s.search.on = true
+            s.search.look(s.text)
+            s.go = .Search
+            .None
+        }
+        .What { what } => { s.search.what = what.clone(); s.search.look(s.text); .None }
+        .Forth => { s.search.step(false); .None }
+        .Prior => { s.search.step(true); .None }
+        .Close => {
+            let (from, to) = s.search.place() ?? (s.search.from, s.search.from)
+            s.search.on = false
+            s.search.hits = []
+            s.search.at = .None
+            s.go = .Text { from, to }
+            .None
+        }
         .New => want(mut s, .New)
         .Open => want(mut s, .Open)
         .Leave => want(mut s, .Leave)

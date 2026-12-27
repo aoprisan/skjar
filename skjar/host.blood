@@ -104,7 +104,7 @@ priv const FRAME: u64 = 16_666_667
 /// The events a word stands for, or `.None`: `tab`, `backtab`, `enter`, `left` and the other keys by
 /// name, `X,Y` for a click, `tap:X,Y` for a finger's, `hold:X,Y` for one that stays for half a
 /// second and `slide:X,Y` for where it goes and lifts then, `double:X,Y`, `drag:X,Y,X,Y`,
-/// `wheel:X,Y,STEPS`, `zoom:STEPS`, `type:TEXT`, `all`, `cut`, `copy`, `paste`, `undo`, `redo`, `save`, and `select:KEY` for a key
+/// `wheel:X,Y,STEPS`, `zoom:STEPS`, `type:TEXT`, `all`, `cut`, `copy`, `paste`, `undo`, `redo`, `save`, `find`, and `select:KEY` for a key
 /// with Shift.
 pub fn events_of(word: str) -> Option<Vec<Event>> {
     let at = word.find(":") catch { std.NotFound { .. } => word.len() }
@@ -157,6 +157,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         "enter" => .Activate
         "escape" => .Escape
         "save" => .Save
+        "find" => .Find
         "left" => .Key { key: .Left }
         "right" => .Key { key: .Right }
         "up" => .Key { key: .Up }
