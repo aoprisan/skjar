@@ -28,9 +28,9 @@ priv const OTHER: u64 = 3
 priv const DEVICES: u64 = 4
 
 /// Takes the console on `tty` and the first usable output of `card`, or `/dev/fb0` if there is no such
-/// card. `turn` is how the picture must be turned to stand upright. A failure here can leave the
+/// card. `turn` is how the picture must be turned to stand upright; without one, the kernel is asked. A failure here can leave the
 /// console taken; the parent gives it back.
-pub fn Screen.open(card: str, tty: i32, turn: Turn = .None) -> Screen
+pub fn Screen.open(card: str, tty: i32, turn: Option<Turn> = .None) -> Screen
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {
@@ -41,7 +41,7 @@ pub fn Screen.open(card: str, tty: i32, turn: Turn = .None) -> Screen
     match move (try start_screen(card, tty, turn, watch)) {
         .Ok(got) => {
             let (display, poll) = move got
-            let seat = Seat.new(display.width().to_i64(), display.height().to_i64(), turn)
+            let seat = Seat.new(display.width().to_i64(), display.height().to_i64(), display.turn())
             let s = Screen {
                 display: move display, tty, devices: move devices, poll: move poll, watch: move watch, seat
                 plugs: watch_plugs(), other: -1, news: false, away: false, blank: true, drawn: .None
@@ -57,7 +57,7 @@ pub fn Screen.open(card: str, tty: i32, turn: Turn = .None) -> Screen
     }
 }
 
-priv fn start_screen(card: str, tty: i32, turn: Turn, watch: std.sys.SignalWatcher) -> (Display, std.sys.Poller)
+priv fn start_screen(card: str, tty: i32, turn: Option<Turn>, watch: std.sys.SignalWatcher) -> (Display, std.sys.Poller)
     needs { Kernel, std.os.Libc, std.Unsafe, std.sys.Poll, std.sys.Signals }
     fails { ScreenError }
 {

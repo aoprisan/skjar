@@ -67,7 +67,7 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
         for c in rest.chars() { out.push(.Char { c, again: false }) }
         return .Some(move out)
     }
-    if verb == "drag" || verb == "wheel" || at == word.len() {
+    if verb == "drag" || verb == "wheel" || verb == "scroll" || at == word.len() {
         let n: Vec<i64> = []
         let all = true
         for part in (if at == word.len() { word.clone() } else { rest }).split(",") {
@@ -78,6 +78,9 @@ pub fn events_of(word: str) -> Option<Vec<Event>> {
             return .Some([.Down { x: n[0], y: n[1] }, .Move { x: n[2], y: n[3] }, .Up { x: n[2], y: n[3] }])
         }
         if verb == "wheel" && n.len() == 3 && all { return .Some([.Wheel { x: n[0], y: n[1], steps: n[2] }]) }
+        if verb == "scroll" && n.len() == 3 && all {
+            return .Some([.Scroll { x: n[0], y: n[1], by: n[2] }, .Scroll { x: n[0], y: n[1], by: 0 }])
+        }
         if at == word.len() && n.len() == 2 && all { return .Some([.Down { x: n[0], y: n[1] }, .Up { x: n[0], y: n[1] }]) }
     }
     let one: Event = match word {

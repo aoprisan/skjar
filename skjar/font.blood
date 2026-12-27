@@ -85,5 +85,53 @@ pub fn Font.width(f: Font, text: str) -> i64 {
     w.round().to_i64()
 }
 
+/// `text`, or as much of its start as fits in `room` pixels with an ellipsis after it.
+pub fn Font.cut(f: Font, text: str, room: i64) -> str {
+    if f.width(text) <= room { return text.clone() }
+    let dots = if f.find(0x2026).is_some() { "\u{2026}" } else { "..." }
+    let best = ""
+    let start = ""
+    for c in text.chars() {
+        if std.text.Char.check(c) is .Some(ok) { start.push_char(ok) }
+        let longer = "${start.trim()}$dots"
+        if f.width(longer) > room { break }
+        best = longer
+    }
+    best
+}
+
+/// Where each line of `text` starts and ends, in bytes, when none may be wider than `room`. Breaks
+/// at spaces, and inside a word only if it is too long for a line of its own.
+pub fn Font.wrap(f: Font, text: str, room: i64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    // After the last word that fits, and before the next one.
+    let fits: Option<(u64, u64)> = .None
+    let n = text.len()
+    while at < n {
+        let next = at + 1
+        while next < n && !text.is_char_boundary(next) { next += 1 }
+        let b = text.byte(at)
+        if b == 10 {
+            out.push((start, at))
+            start = next
+            fits = .None
+        } else if b == 32 {
+            if at > start { fits = .Some((at, next)) }
+        } else if at > start && f.width(text[start..next]) > room {
+            let (end, begin) = fits ?? (at, at)
+            out.push((start, end))
+            start = begin
+            fits = .None
+            // The rest of the word may itself be too long.
+            if start < at { at = start; continue }
+        }
+        at = next
+    }
+    out.push((start, n))
+    out
+}
+
 /// Baseline to baseline, from the header's ascent and descent.
 pub fn Font.height(f: Font) -> i64 { (f.ascent + f.descent.abs()).ceil().to_i64() }

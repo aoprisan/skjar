@@ -5,7 +5,7 @@ A small, Linux-only sibling of [fbui](https://github.com/aoprisan/fbui).
 
 ![Every widget](docs/widgets.png)
 
-**Status: Phase 5, the last one planned.** Eight widgets: label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group. In QEMU they run on a DRM display by mouse, touch and keyboard. The UI switches consoles and gives the text console back after a crash. A first real use, a bootable hardware test, runs in QEMU too. It has not run on real hardware yet. See `PLAN.md`.
+**Status: Phase 6.** Eight widgets: label, button, toggle, progress bar, slider, scrolling list, text input and checkbox group. In QEMU they run on a DRM display by mouse, touch and keyboard. The UI switches consoles and gives the text console back after a crash. A first real use, a bootable hardware test, runs in QEMU too. It has not run on real hardware yet. See `PLAN.md`.
 
 ```blood
 fn draw(s: State, mut v: skjar.View<Msg>) {
@@ -26,7 +26,7 @@ blood build outputs.main -o out/outputs && ./out/outputs            # lists disp
 blood build crashcheck.main -o out/crashcheck && ./out/crashcheck   # console survives a crash
 ```
 
-On a text console, as root (or in the `video` and `input` groups, which is untested), `./out/counter --screen` or `./out/widgets --screen` runs on the display. Escape ends it, and so do 60 seconds without input. A toggle or progress bar glides to its new value. Without a DRM card, `/dev/fb0` is used. For a panel mounted sideways, `./out/counter --screen /dev/dri/card0 /dev/tty 60 90` turns the picture clockwise by 90 degrees. Keep SSH open the first time: the keyboard belongs to the UI while it runs.
+On a text console, as root (or in the `video` and `input` groups, which is untested), `./out/counter --screen` or `./out/widgets --screen` runs on the display. Escape ends it, and so do 60 seconds without input. A toggle or progress bar glides to its new value. Without a DRM card, `/dev/fb0` is used. For a panel mounted sideways, `./out/counter --screen /dev/dri/card0 /dev/tty 60 90` turns the picture clockwise by 90 degrees; without a number, the kernel says how the panel is mounted. Touchpads work, too: tap to click, two fingers to scroll. Keep SSH open the first time: the keyboard belongs to the UI while it runs.
 
 ## The hardware test
 

@@ -76,23 +76,6 @@ menuentry "Hardware test, 1024x768, with kernel messages" {
 """
 
 
-def modules():
-    """Ubuntu's modules with those of linux-modules-extra, which has the touchscreens and card readers."""
-    vmlinuz, _ = qemu.kernel()
-    ver = os.path.basename(vmlinuz).removeprefix("vmlinuz-")
-    tree = f"{OUT}/kernel-extra"
-    if not os.path.exists(f"{tree}/done"):
-        shutil.rmtree(tree, ignore_errors=True)
-        os.makedirs(tree)
-        for package in ["linux-modules", "linux-modules-extra"]:
-            if not glob.glob(f"{OUT}/debs/{package}-{ver}_*.deb"):
-                run("apt-get", "download", f"{package}-{ver}", cwd=f"{OUT}/debs")
-            run("dpkg", "-x", glob.glob(f"{OUT}/debs/{package}-{ver}_*.deb")[0], tree)
-        run("depmod", "-b", tree, ver)
-        open(f"{tree}/done", "w").close()
-    return vmlinuz, ver, f"{tree}/lib/modules/{ver}"
-
-
 def choose(tree):
     needs = {}
     for line in open(f"{tree}/modules.dep"):
@@ -108,7 +91,7 @@ def choose(tree):
 
 
 def build():
-    vmlinuz, ver, tree = modules()
+    vmlinuz, ver, tree = qemu.modules()
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         root = f"{tmp}/root"
         qemu.new_root(root, ["hwtest"])

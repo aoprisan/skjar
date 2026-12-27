@@ -89,7 +89,7 @@ fn draw(s: State, mut v: skjar.View<Msg>) {
         .Main => draw_main(s, mut v)
         .Colour { at } => v.col("colour", skjar.Box { bg: .Some(COLOURS[at]) }) { _ => }
         .Judge => v.col("judge", skjar.Box { pad: 24, gap: 16 }) { mut v =>
-            v.label("ask", "Red, green, blue, white, black: was each one even, without stuck dots or stripes?")
+            v.text("ask", "Red, green, blue, white, black: was each one even, without stuck dots or stripes?")
             v.row("answers", skjar.Box { gap: 12 }) { mut v =>
                 v.button("yes", "Yes, all even", .Answer { good: true })
                 v.button("no", "No", .Answer { good: false })
@@ -104,8 +104,8 @@ fn draw(s: State, mut v: skjar.View<Msg>) {
             }
         }
         .Letters => v.col("letters", skjar.Box { pad: 24, gap: 16 }) { mut v =>
-            v.label("ask", "Press each of these letters:")
-            v.label("rest", s.letters)
+            v.text("ask", "Press each of these letters:")
+            v.text("rest", s.letters)
             v.row("foot", skjar.Box { w: .Fill }) { mut v => v.button("give-up", "The rest don't work", .GiveUp) }
         }
     }

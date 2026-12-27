@@ -100,7 +100,7 @@ Limits:
 
 - **fbdev** (`fbdev.blood`). `Screen.open` takes `/dev/fb0` when the card it was given is missing or can't show anything, but not when it is busy or forbidden. A path such as `/dev/fb0` asks for it directly.
 - **RGB565.** A 1080p frame takes 1.4 ms instead of 5.0, as long as XRGB. Best of 60 full frames into a memfd with the default `blood build`, on a 2.1 GHz Xeon in a cloud VM. The pixels are the same as before.
-- **Turned panels** (`turn.blood`). `Screen.open(card, tty, .Right)`, or `counter --screen CARD TTY SECONDS 90`. Program, layout and cursor stay upright; touch positions turn along, mouse movement doesn't. A 1080p frame takes 3.7 ms.
+- **Turned panels** (`turn.blood`). `Screen.open(card, tty, .Some(.Right))`, or `counter --screen CARD TTY SECONDS 90`. Program, layout and cursor stay upright; touch positions turn along, mouse movement doesn't. A 1080p frame takes 3.7 ms.
 - **Animation**, with springs from Blood's `motion`. Toggles and progress bars glide if `Ui.show` gets the time, and jump if not, so headless runs and tests are as before. `Ui.is_moving` tells `Screen.next` to come back for the next frame. `counter` and `widgets` use it.
 
 Headless: random boxes in all four orientations, both formats and with gaps beside the rows land where a pixel-by-pixel copy puts them, and nowhere else. Partial repaints in the middle of a glide equal full ones. A glide ends on exactly the picture a jump gives.
@@ -115,11 +115,33 @@ Limits:
 
 - fbdev has no vertical sync, so motion can tear. It keeps the mode it finds, and takes only true-colour XRGB8888 and RGB565, not BGR, 24 bits or a palette.
 - DRM still always gets XRGB8888.
-- The turn isn't read from the kernel's panel orientation; the program must say it. `hwtest` and its ISO can't be turned yet.
-- Only toggles and progress bars move. Lists still scroll in steps.
+- Only toggles and progress bars move.
+
+## Phase 6: long text, lists that roll, touchpads, panel orientation. Done headless and in QEMU, not yet on hardware
+
+Not in the first plan; taken from the limits the phases before had listed.
+
+- **Text.** `View.text` wraps at spaces, breaks words that are too long for a line, and pushes down what follows. A `label` without enough room ends in an ellipsis, and gives way to the buttons in its row. Layout now settles all widths before any height. `hwtest` uses it for its questions.
+- **Lists** glide to where the wheel or a key sends them. Let go while moving, they roll on, and a press stops them without selecting. The scroll bar can be held, from up to 20 pixels off the edge. Without a time, all of it jumps.
+- **Touchpads** with contact slots: one finger moves the pointer, faster when quick; a tap or a press clicks; two fingers scroll; with the pad pressed, a second finger drags.
+- **Panel orientation.** Without a `turn`, `Screen.open` takes the kernel's `panel orientation` for the output, so `hwtest` and its ISO should turn, too (only the counter was tried). `video=eDP-1:panel_orientation=left_side_up` on the kernel's command line sets it by hand.
+
+Headless: wrapped lines hold every character of any text, in order. Random events, now with scroll bars, throws and two fingers, still repaint in parts exactly as in full. Random touchpad records with broken clocks neither trap nor lose the pointer.
+
+In QEMU 8.2:
+
+- `tilted`: with the panel's left side up, the UI is turned the same way as the kernel's own console, and taps land.
+- `touchpad`: a pad made by the guest's `uhid` and read by the kernel's `hid-multitouch` moves, taps, and rolls a list to its end.
+- `widgets`: the scroll bar pulls the list to its start, by a tablet.
+
+Limits:
+
+- Speeds, the tap time and the scroll bar's width are guesses that no hand has tried.
+- Touchpads have no right click, tap-and-drag, sideways scroll or palm rejection. Old ones without slots only click.
+- Lines break at spaces only, so Chinese or Japanese breaks anywhere, and there is no hyphenation. Buttons and checks don't shorten their text.
+- An fbdev doesn't tell its orientation; pass a `turn`.
 
 ## Known limits today
 
-- Labels don't wrap or ellipsize.
 - `Ui.show` rebuilds a map of keys every frame. Fine for hundreds of nodes; measure before changing.
 - ABI structs are for 64-bit Linux. Checked on x86-64 only.

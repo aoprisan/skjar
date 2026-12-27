@@ -5,7 +5,7 @@ namespace skjar
 /// How a device's absolute positions are meant.
 @derive(Copy, Eq, Show)
 pub enum Pointing {
-    /// It has none, or they mean something else, as on a touchpad.
+    /// It has none, or they mean something else.
     None
     /// A multi-touch screen: contacts in numbered slots ("type B").
     Touch
@@ -13,9 +13,20 @@ pub enum Pointing {
     Panel
     /// A pointer that knows where it is, such as a virtual machine's.
     Tablet
+    /// A touchpad with contacts in slots: one finger moves the pointer, two scroll, and a tap clicks.
+    Pad
 }
 
-@derive(Copy, Eq, Show) pub struct Axis { pub min: i32 = 0, pub max: i32 = 0 }
+@derive(Copy, Eq, Show) pub struct Axis {
+    pub min: i32 = 0, pub max: i32 = 0
+    /// Units per millimetre, or 0 if the device doesn't say.
+    pub res: i32 = 0
+}
+
+/// Units per millimetre. A touchpad that doesn't say is taken to be 100 mm wide or high.
+priv fn Axis.per_mm(a: Axis) -> i64 {
+    std.num.max(if a.res > 0 { a.res.to_i64() } else { (a.max.to_i64() - a.min.to_i64()) / 100 }, 1)
+}
 
 /// Device units to pixels. Values outside the range the device announced are cut to it.
 pub fn Axis.scale(a: Axis, v: i32, extent: i64) -> i64 {
@@ -75,6 +86,30 @@ pub struct Decoder {
     priv dx: i64 = 0, priv dy: i64 = 0, priv wheel: i64 = 0, priv moved: bool = false
     priv starts: bool = false, priv ends: bool = false, priv down: bool = false
     priv skipping: bool = false
+    /// When the last record was made, in microseconds from any start.
+    priv time: i64 = 0
+    priv pad: Pad = Pad {}
+}
+
+/// What a touchpad's fingers are doing, from the first contact until the last one lifts.
+@derive(Copy, Eq, Show)
+priv struct Pad {
+    on: [bool; 64] = [false; 64]
+    /// Where each finger was a packet ago.
+    x: [i32; 64] = [0; 64], y: [i32; 64] = [0; 64]
+    /// How many there were a packet ago, and the same or 0 if one came or went since.
+    held: u64 = 0, count: u64 = 0
+    began: i64 = 0, last: i64 = 0
+    /// Two fingers were down, so whatever follows until all lift isn't pointing.
+    scrolls: bool = false
+    /// Thousandths of a millimetre one finger has moved, up to where it can't be a tap any more.
+    travel: i64 = 0
+    /// More than a tap: moved, held, pressed, or several fingers.
+    busy: bool = false
+    /// Thousandths of a pixel not yet passed on.
+    rest_x: i64 = 0, rest_y: i64 = 0
+    /// A scroll was reported, so its end must be too.
+    owes_end: bool = false
 }
 
 /// Takes one record. Finished events go to `out`; positions and modifiers go to the seat.
@@ -84,10 +119,12 @@ pub fn Decoder.feed(mut d: Decoder, mut s: Seat, e: InputEvent, mut out: Vec<Eve
         if e.kind == 0 && e.code == 0 { d.skipping = false; d.stale = true }
         return
     }
+    d.time = e.sec.wrapping_mul(1_000_000).wrapping_add(e.usec)
     match e.kind {
         0 => {
             if e.code == 0 { d.flush(mut s, mut out) }
             if e.code == 3 { // SYN_DROPPED: a press under way is forgotten, not clicked
+                if d.pad.owes_end { out.push(.Scroll { x: s.x, y: s.y, by: 0 }) }
                 d = Decoder { how: d.how, ax: d.ax, ay: d.ay, x: d.x, y: d.y, slot: d.slot, skipping: true }
                 s.let_go()
             }
@@ -113,14 +150,18 @@ priv fn Decoder.absolute(mut d: Decoder, code: u16, v: i32) {
         if code == 0 { d.x[0] = v; d.moved = true }
         if code == 1 { d.y[0] = v; d.moved = true }
     }
-    if d.how != .Touch { return }
+    if d.how != .Touch && d.how != .Pad { return }
     if code == 0x2f { d.slot = v }
     if d.slot < 0 || d.slot >= SLOTS.to_i32() { return }
     let at = d.slot.to_u64()
     match code {
         0x35 => d.x[at] = v
         0x36 => d.y[at] = v
-        0x39 => {
+        0x39 => if d.how == .Pad {
+            // Another finger in a slot that wasn't seen empty starts over there, too.
+            d.pad.on[at] = v >= 0
+            d.pad.count = 0
+        } else {
             let ours = d.finger == .Some(at)
             if v < 0 {
                 if ours { d.ends = true }
@@ -135,6 +176,7 @@ priv fn Decoder.absolute(mut d: Decoder, code: u16, v: i32) {
 
 /// A packet is complete: move, then press or release where that ended.
 priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
+    if d.how == .Pad { d.stroke(mut s, mut out) }
     let was = (s.x, s.y)
     if d.dx != 0 || d.dy != 0 {
         s.point(s.x + d.dx, s.y + d.dy)
@@ -165,6 +207,72 @@ priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
     d.starts = false
     d.ends = false
     if !d.down { d.finger = .None }
+}
+
+/// A tap is over within this many microseconds, and moves less than this many thousandths of a
+/// millimetre. Until then the pointer waits, so that a tap hits what it was on.
+priv const TAP: i64 = 250_000
+priv const STILL: i64 = 1000
+
+/// What a packet from a touchpad means. Movement and taps go on as if a mouse had made them.
+priv fn Decoder.stroke(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
+    let p = d.pad
+    let count: u64 = 0
+    // Of several fingers, the one that moved most says where they go.
+    let (dx, dy) = (0i64, 0i64)
+    for i in 0..SLOTS {
+        if !p.on[i] { continue }
+        count += 1
+        let x = (d.x[i].to_i64() - p.x[i].to_i64()) * 1000 / d.ax.per_mm()
+        let y = (d.y[i].to_i64() - p.y[i].to_i64()) * 1000 / d.ay.per_mm()
+        if x.abs() + y.abs() > dx.abs() + dy.abs() { dx = x; dy = y }
+    }
+    if count > 0 || p.held > 0 { s.cursor = true }
+    let same_fingers = count == p.count
+    let pressed = d.down || d.starts
+    let since = std.num.clamp(d.time.saturating_sub(p.last), 1000, 100_000)
+    if p.held == 0 { p.began = d.time }
+    if pressed || d.time.saturating_sub(p.began) > TAP { p.busy = true }
+    if count > 1 {
+        p.busy = true
+        if !pressed { p.scrolls = true }
+    }
+    if same_fingers && count > 0 {
+        p.travel = std.num.min(p.travel.saturating_add(dx.abs() + dy.abs()), STILL + 1)
+        if p.travel > STILL { p.busy = true }
+        if p.scrolls {
+            // As far as the fingers go, at about 10 pixels a millimetre.
+            if count == 2 { p.rest_y += std.num.clamp(dy, -200_000, 200_000) * 10 }
+            let by = p.rest_y / 1000
+            p.rest_y -= by * 1000
+            if by != 0 { out.push(.Scroll { x: s.x, y: s.y, by }); p.owes_end = true }
+        } else if p.busy {
+            // From 6 pixels a millimetre when slow to 18 at 200 mm/s.
+            let speed = std.num.min(std.num.max(dx.abs(), dy.abs()) * 1000 / since, 200)
+            let gain = 6 + speed * 12 / 200
+            p.rest_x += std.num.clamp(dx, -200_000, 200_000) * gain
+            p.rest_y += std.num.clamp(dy, -200_000, 200_000) * gain
+            d.dx += p.rest_x / 1000
+            d.dy += p.rest_y / 1000
+            p.rest_x = p.rest_x % 1000
+            p.rest_y = p.rest_y % 1000
+        }
+    }
+    // The scroll ends with the first of its fingers, which is when they let go.
+    if p.owes_end && count < 2 {
+        out.push(.Scroll { x: s.x, y: s.y, by: 0 })
+        p.owes_end = false
+    }
+    if count == 0 {
+        if p.held > 0 && !p.busy { d.starts = true; d.ends = true }
+        p = Pad {}
+    }
+    p.count = count
+    p.held = count
+    p.last = d.time
+    p.x = d.x
+    p.y = d.y
+    d.pad = p
 }
 
 priv fn Decoder.lift(mut d: Decoder, s: Seat, mut out: Vec<Event>) {
@@ -235,7 +343,9 @@ pub fn records(raw: [u8]) -> Vec<InputEvent> {
     let out: Vec<InputEvent> = Vec.with_capacity<InputEvent>(raw.len() / 24)
     for i in 0..raw.len() / 24 {
         let words = le32(raw, i * 24 + 16)
-        out.push(InputEvent { kind: words.to_u16(), code: (words >> 16).to_u16(), value: le32(raw, i * 24 + 20).to_i32() })
+        let sec = (le32(raw, i * 24).to_u64() | (le32(raw, i * 24 + 4).to_u64() << 32)).to_i64()
+        let usec = (le32(raw, i * 24 + 8).to_u64() | (le32(raw, i * 24 + 12).to_u64() << 32)).to_i64()
+        out.push(InputEvent { sec, usec, kind: words.to_u16(), code: (words >> 16).to_u16(), value: le32(raw, i * 24 + 20).to_i32() })
     }
     out
 }

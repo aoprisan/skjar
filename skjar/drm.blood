@@ -187,6 +187,8 @@ pub linear struct Display {
     pub at: Choice
 }
 
+pub fn Display.turn(d: Display) -> Turn { d.turn }
+
 /// The size of the picture to draw, which on a turned panel isn't the panel's.
 pub fn Display.width(d: Display) -> u64 { d.turn.size(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64()).0.to_u64() }
 pub fn Display.height(d: Display) -> u64 { d.turn.size(d.at.mode.hdisplay.to_i64(), d.at.mode.vdisplay.to_i64()).1.to_u64() }
@@ -200,9 +202,38 @@ pub fn is_fbdev(path: str) -> bool {
     name.starts_with("fb")
 }
 
+/// How the panel is mounted, if the kernel knows: from the firmware, a list of known machines, or
+/// `video=eDP-1:panel_orientation=left_side_up` on its command line. The console is turned the same way.
+priv fn mounted(fd: i32, output: u32) -> Turn needs { Kernel, std.Unsafe } {
+    let s = Scratch.new(SCRATCH) catch { std.os.Errno { .. } => return .None }
+    let got = try ask_mounted(fd, output, s)
+    s.close()
+    match got { .Ok(turn) => turn, .Err(_) => .None }
+}
+
+priv fn ask_mounted(fd: i32, output: u32, s: Scratch) -> Turn needs { Kernel, std.Unsafe } fails { std.os.Errno } {
+    // Room for one mode, since asking for none makes the kernel probe the cable again.
+    let c = Connector { id: output, modes_ptr: s.at(MODES_AT), modes: 1, props_ptr: s.at(0), values_ptr: s.at(1024), props: IDS }
+    let _ = Kernel.connector(fd, DRM_GETCONNECTOR, mut c)?
+    fits(c.props, IDS)?
+    let values = s.take<u64>(1024, c.props.to_u64())
+    let ids = s.take<u32>(0, c.props.to_u64())
+    for i in 0..ids.len() {
+        let p = Property { id: ids[i] }
+        let _ = Kernel.property(fd, DRM_GETPROPERTY, mut p)?
+        if p.name[0..18] == b"panel orientation\0" { return turn_of(values[i]) }
+    }
+    .None
+}
+
+/// The kernel says which side of the panel is up; that is where the top of the picture goes.
+priv fn turn_of(orientation: u64) -> Turn {
+    match orientation { 1 => .Over, 2 => .Left, 3 => .Right, _ => .None }
+}
+
 /// Like `Display.open`, but takes `/dev/fb0` if `path` is missing or can't show anything. Not if it
 /// is only busy or forbidden: then somebody else is drawing.
-pub fn Display.open_any(path: str, turn: Turn = .None) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
+pub fn Display.open_any(path: str, turn: Option<Turn> = .None) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
     match move (try Display.open(path, turn)) {
         .Ok(d) => move d
         .Err(e) => {
@@ -219,16 +250,17 @@ pub fn Display.open_any(path: str, turn: Turn = .None) -> Display needs { Kernel
 }
 
 /// Takes the first usable output of a card at its preferred mode, black until the first `present`,
-/// or an fbdev as it is.
-pub fn Display.open(path: str, turn: Turn = .None) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
+/// or an fbdev as it is. Without a `turn` it asks the kernel, which knows none for an fbdev.
+pub fn Display.open(path: str, turn: Option<Turn> = .None) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
     let card = open_card(path)?
     let fd = card.borrow().raw_fd()
     match move (try { if is_fbdev(path) { start_fb(fd)? } else { start(fd)? } }) {
         .Ok(up) => {
             let Started { even, odd, at, direct } = move up
+            let mount = turn ?? (if direct.is_some() { .None } else { mounted(fd, at.output) })
             let d = Display {
                 card: move card, even: move even, odd: move odd, odd_next: true, behind: Behind { last: Damage.none() }
-                pending: false, direct, turn, at
+                pending: false, direct, turn: mount, at
             }
             d.behind = Behind.new(d.area())
             d

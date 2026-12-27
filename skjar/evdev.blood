@@ -27,7 +27,7 @@ priv fn axis(fd: i32, n: u64) -> Option<Axis> needs { Kernel } {
     let a = AbsInfo {}
     let ok = (try Kernel.abs_info(fd, EVIOCGABS + n, mut a)).is_ok()
     // A device without this axis answers all zeros.
-    if ok && a.max > a.min { .Some(Axis { min: a.min, max: a.max }) } else { .None }
+    if ok && a.max > a.min { .Some(Axis { min: a.min, max: a.max, res: a.res }) } else { .None }
 }
 
 priv fn ask_decoder(fd: i32) -> Decoder needs { Kernel } {
@@ -37,7 +37,12 @@ priv fn ask_decoder(fd: i32) -> Decoder needs { Kernel } {
     let _ = (try Kernel.bits(fd, EVIOCGPROP, mut props)).is_ok()
     let direct = props.has(1)
     // BTN_TOOL_FINGER without "direct" is a touchpad: its positions aren't places on the screen.
-    if keys.has(0x145) && !direct { return Decoder { how: .None, ax: Axis {}, ay: Axis {} } }
+    if keys.has(0x145) && !direct {
+        // Old ones without slots only click.
+        let slots = axis(fd, 0x2f).is_some()
+        if slots && axis(fd, 0x35) is .Some(ax) && axis(fd, 0x36) is .Some(ay) { return Decoder { how: .Pad, ax, ay } }
+        return Decoder { how: .None, ax: Axis {}, ay: Axis {} }
+    }
     if direct && axis(fd, 0x35) is .Some(ax) && axis(fd, 0x36) is .Some(ay) { return Decoder { how: .Touch, ax, ay } }
     if axis(fd, 0) is .Some(ax) && axis(fd, 1) is .Some(ay) {
         if keys.has(0x110) && !direct { return Decoder { how: .Tablet, ax, ay } }
@@ -50,7 +55,7 @@ priv fn ask_decoder(fd: i32) -> Decoder needs { Kernel } {
 pub fn Device.sync(mut d: Device) needs { Kernel } {
     d.decoder.stale = false
     let a = AbsInfo {}
-    if d.decoder.how == .Touch {
+    if d.decoder.how == .Touch || d.decoder.how == .Pad {
         let xs = MtSlots { code: 0x35 }
         let ys = MtSlots { code: 0x36 }
         if (try Kernel.mt_slots(d.fd, EVIOCGMTSLOTS, mut xs)).is_ok() { d.decoder.x = xs.values }

@@ -21,7 +21,7 @@ OUT = os.path.abspath("out/qemu")
 # The headless apps write to one fixed name.
 HEADLESS = threading.Lock()
 APPS = ["counter", "outputs", "widgets", "hwtest"]
-MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb"]
+MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input", "cirrusfb", "hid", "uhid", "hid-multitouch"]
 # Where the counter has them at 1280x800.
 MORE, TOGGLE = (1208, 96), (1212, 179)
 # What the `widgets` lane does, in the words of skjar's `events_of`.
@@ -32,6 +32,7 @@ export PATH=/bin
 mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
 mkdir -p /dev/pts; mount -t devpts d /dev/pts
 for m in virtio_dma_buf virtio-gpu virtio_input; do insmod /mod/$m.ko; done
+grep -q touchpad /proc/cmdline && for m in hid uhid hid-multitouch; do insmod /mod/$m.ko; done
 grep -q old_card /proc/cmdline && insmod /mod/cirrusfb.ko mode_option=1024x768-16@60
 n=0; while [ ! -e /dev/fb0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
 echo 0 > /proc/sys/kernel/printk
@@ -56,6 +57,7 @@ SCRIPTS = {
     "form": "widgets --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "hw": "hwtest --screen /dev/dri/card0 /dev/tty > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "right": "counter --screen /dev/dri/card0 /dev/tty 300 90 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
+    "tilted": "counter --screen /dev/dri/card0 /dev/tty 300 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "over": "counter --screen /dev/fb0 /dev/tty 300 180 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
     "bare": "counter --child /dev/dri/card0 /dev/tty 300 0 > /tmp/log 2>&1; echo code $? >> /tmp/log\n",
 }
@@ -76,6 +78,23 @@ def kernel():
         for deb in glob.glob(f"{OUT}/debs/*.deb"):
             run("dpkg", "-x", deb, f"{OUT}/kernel")
     return glob.glob(f"{OUT}/kernel/boot/vmlinuz-*")[0], glob.glob(f"{OUT}/kernel/lib/modules/*")[0]
+
+
+def modules():
+    """Ubuntu's modules with those of linux-modules-extra, which has the touchscreens and card readers."""
+    vmlinuz, _ = kernel()
+    ver = os.path.basename(vmlinuz).removeprefix("vmlinuz-")
+    tree = f"{OUT}/kernel-extra"
+    if not os.path.exists(f"{tree}/done"):
+        shutil.rmtree(tree, ignore_errors=True)
+        os.makedirs(tree)
+        for package in ["linux-modules", "linux-modules-extra"]:
+            if not glob.glob(f"{OUT}/debs/{package}-{ver}_*.deb"):
+                run("apt-get", "download", f"{package}-{ver}", cwd=f"{OUT}/debs")
+            run("dpkg", "-x", glob.glob(f"{OUT}/debs/{package}-{ver}_*.deb")[0], tree)
+        run("depmod", "-b", tree, ver)
+        open(f"{tree}/done", "w").close()
+    return vmlinuz, ver, f"{tree}/lib/modules/{ver}"
 
 
 def new_root(root, apps):
@@ -473,6 +492,8 @@ def widgets(t):
     t.logs("a finger drags the slider, also from beside it", "volume 78,")
     finger(0, "begin", (300, 330))
     finger(0, "data", (300, 230))
+    # Let go while moving, it would roll on.
+    time.sleep(0.4)
     finger(0, "end")
     finger(0, "begin", (300, 216))
     finger(0, "end")
@@ -481,8 +502,22 @@ def widgets(t):
     for _ in range(2):
         t.g.send(button(True, "wheel-down"))
         t.g.send(button(False, "wheel-down"))
+    # The list glides there first.
+    time.sleep(1)
     click(t, (300, 216))
     t.logs("the wheel scrolls it to its end", "picked Option.Some { value: 7 }")
+    # Hold the scroll bar, up and down again.
+    tablet_to(t, (624, 330))
+    t.g.send(button(True))
+    for y in range(330, 180, -10):
+        tablet_to(t, (624, y))
+    t.g.send(button(False))
+    t.sees("the scroll bar pulls it to its start", t.frames["bar"], (624, 190))
+    tablet_to(t, (624, 220))
+    t.g.send(button(True))
+    for y in range(190, 400, 10):
+        tablet_to(t, (624, y))
+    t.g.send(button(False))
     click(t, (673, 253))
     click(t, (900, 330))
     for k in ["minus", "7", "backspace", "home", "x"]:
@@ -546,6 +581,138 @@ def turned(t):
     t.g.press("esc")
     t.ended(0)
     t.back("after Escape from fbdev")
+
+
+def tilted(t):
+    """The kernel knows that the panel is mounted on its side, and turns its own text, too."""
+    finger = fingers(t)
+    # Its numbers count quarter turns clockwise.
+    got = t.g.sh("cat /sys/class/graphics/fbcon/rotate").strip()
+    t.check(f"the kernel's console is turned by {got} quarters", got == "3")
+    w, h = H, W
+    more, toggle = (w - (W - MORE[0]), MORE[1]), (w - (W - TOGGLE[0]), TOGGLE[1])
+    want = render("tilted", *["%d,%d" % at for at in (more, more, toggle)], size=(w, h))
+    t.start("tilted")
+    for x, y in [more, more, toggle]:
+        finger(0, "begin", (y, H - 1 - x))
+        finger(0, "end")
+    t.logs("without being told, taps land on what is shown there", "n 2, dim true")
+    t.sees("the UI is turned like the kernel's text", turn(want, 270))
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
+class Touchpad:
+    """Made up by the guest's `uhid`, and driven by its real `hid-multitouch`."""
+    NAME = b"Test Touchpad"
+
+    def __init__(self, t):
+        self.t, self.n = t, 0
+        d = b"\x05\x0d\x09\x05\xa1\x01\x85\x01" + self.finger() * 2
+        # Contact count, then the button.
+        d += bytes.fromhex("050d 0954 1500 2505 3500 4500 5500 6500 7508 9501 8102".replace(" ", ""))
+        d += bytes.fromhex("0509 0901 1500 2501 7501 9501 8102 7507 8103".replace(" ", ""))
+        # How many contacts it can have.
+        d += bytes.fromhex("050d 8502 0955 2505 7508 9501 b102 c0".replace(" ", ""))
+        make = struct.pack("<I128s64s64sHHIIII", 11, self.NAME, b"", b"", len(d), 3, 0x1234, 0x5678, 1, 0) + d
+        # The driver asks for the feature; answers to questions not asked yet are ignored.
+        answers = b"".join(struct.pack("<IIHH", 10, i, 0, 2) + b"\x02\x02" for i in range(1, 9))
+        self.put("make", make)
+        self.put("answers", answers)
+        t.g.sh("exec 9<>/dev/uhid; (cat <&9 > /dev/null 2>&1 &); cat /tmp/make >&9")
+        for _ in range(60):
+            t.g.sh("dd if=/tmp/answers bs=14 2>/dev/null >&9")
+            if "Test Touchpad" in t.g.sh("cat /proc/bus/input/devices"):
+                break
+            time.sleep(0.2)
+        t.g.until("cat /proc/bus/input/devices", "Test Touchpad", 10)
+
+    @staticmethod
+    def finger():
+        """Tip and confidence bits, contact id, x to 1000 and y to 600 in tenths of a millimetre."""
+        return bytes.fromhex("050d 0922 a102 1500 2501 7501 9502 0942 0947 8102 7506 9501 8103"
+                             "7508 2505 0951 8102 0501 550e 6511 7510 3500 26e803 46e803 0930 8102"
+                             "265802 465802 0931 8102 5500 6500 4500 c0".replace(" ", ""))
+
+    def put(self, name, data):
+        """Through the serial line, in pieces short enough for the shell."""
+        self.t.g.sh(f": > /tmp/{name}")
+        for i in range(0, len(data), 200):
+            self.t.g.sh("printf '" + "".join("\\%03o" % b for b in data[i:i + 200]) + f"' >> /tmp/{name}")
+
+    def stroke(self, steps, pause=""):
+        """Each step is a list of fingers (id, x, y), and whether the button is down."""
+        out, was = b"", []
+        for fingers, down in steps:
+            # A finger that lifts is reported once more, without its tip.
+            all = [(3, *f) for f in fingers] + [(2, *f) for f in was if f[0] not in [g[0] for g in fingers]]
+            was = fingers
+            r = b"\x01" + b"".join(struct.pack("<BBHH", *f) for f in all) + bytes(6 * (2 - len(all)))
+            r += bytes([len(all), down])
+            out += struct.pack("<IH", 12, len(r)) + r
+        size = len(out) // len(steps)
+        self.put("steps", out)
+        if pause:
+            self.t.g.sh(f"i=0; while [ $i -lt {len(steps)} ]; do dd if=/tmp/steps bs={size} skip=$i count=1 2>/dev/null >&9; sleep {pause}; i=$((i+1)); done")
+        else:
+            self.t.g.sh(f"dd if=/tmp/steps bs={size} 2>/dev/null >&9")
+
+    def tap(self):
+        self.stroke([([(1, 500, 300)], 0), ([(1, 502, 300)], 0), ([], 0)])
+
+    def cursor(self, frame):
+        """Where the screen differs from `frame`, which is the arrow's tip."""
+        now = self.t.g.shot("cursor")[2]
+        w = W * 3
+        rows = [y for y in range(H) if now[y * w:(y + 1) * w] != frame[2][y * w:(y + 1) * w]]
+        if not rows:
+            return None
+        xs = [x for y in rows for x in range(W) if now[y * w + x * 3:y * w + x * 3 + 3] != frame[2][y * w + x * 3:y * w + x * 3 + 3]]
+        return min(xs), rows[0]
+
+    def go(self, frame, at):
+        """Moves the pointer near `at`, looking where it is after each stroke."""
+        for _ in range(12):
+            now = self.cursor(frame)
+            if now and abs(now[0] - at[0]) < 12 and abs(now[1] - at[1]) < 8:
+                return now
+            dx, dy = (at[0] - now[0], at[1] - now[1]) if now else (-20, -20)
+            # In tenths of a millimetre, at 6 pixels a millimetre or more, and 100 mm by 60 to do it in.
+            dx, dy = (max(-m, min(m, round(d * 10 / 9))) for d, m in ((dx, 400), (dy, 250)))
+            if max(abs(dx), abs(dy)) < 14:
+                dx, dy = dx * 2, dy * 2
+            n = 10
+            self.stroke([([(1, 500 + dx * k // n, 300 + dy * k // n)], 0) for k in range(n + 1)] + [([], 0)], "0.03")
+            time.sleep(0.2)
+        raise RuntimeError(f"the pointer is at {now}, not {at}")
+
+
+def touchpad(t):
+    pad = Touchpad(t)
+    got = t.g.sh("cat /proc/bus/input/devices")
+    t.check("the kernel's own driver took it for a touchpad", re.search(r"Test Touchpad.*?B: PROP=(\d)", got, re.S)[1] in "15")
+    t.start("form")
+    first = t.frames["form0"]
+    at = pad.go(first, (200, 312))
+    t.check(f"one finger moves the pointer, to {at}", True)
+    pad.tap()
+    t.logs("a tap clicks", "picked Option.Some { value: 3 }")
+    # Two fingers up, let go while moving.
+    pad.stroke([([(1, 400, 550 - 20 * k), (2, 600, 550 - 20 * k)], 0) for k in range(6)] + [([], 0)], "0.02")
+    time.sleep(0.3)
+    was = None
+    for _ in range(20):
+        now = t.g.shot("rolling")[2]
+        if now == was:
+            break
+        was = now
+        time.sleep(0.2)
+    pad.tap()
+    t.logs("two fingers roll the list to its end", "picked Option.Some { value: 10 }")
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
 
 
 def turn(picture, degrees):
@@ -767,20 +934,23 @@ LANES = {
              "inject-error.0.iotype=read,inject-error.0.errno=5,inject-error.0.sector=300000,if=none,id=bad", "virtio-blk-pci,drive=bad"],
     # QEMU gives buttons and the wheel to the last one, and the touchscreen has no wheel.
     widgets: ["virtio-multitouch-pci", "virtio-tablet-pci"],
-    turned: ["virtio-multitouch-pci"], old_card: [],
+    turned: ["virtio-multitouch-pci"], tilted: ["virtio-multitouch-pci"], old_card: [], touchpad: [],
 }
 
 
-def direct(vmlinuz, old=False):
+def direct(vmlinuz, old=False, more=""):
     """Starts the kernel without firmware or boot loader."""
     card = ["-vga", "cirrus"] if old else ["-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}"]
     return ["-machine", "pc,accel=tcg", "-m", "512", "-kernel", vmlinuz, "-initrd", f"{OUT}/initramfs",
-            "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1" + " old_card" * old, *card]
+            "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1" + " old_card" * old + more, *card]
+
+
+KERNEL_ARGS = {tilted: " video=Virtual-1:panel_orientation=left_side_up", touchpad: " touchpad"}
 
 
 def lane(vmlinuz, frames, checks):
     old = checks is old_card
-    t = Lane(Guest(checks.__name__, direct(vmlinuz, old), LANES[checks]), frames, checks.__name__, not old)
+    t = Lane(Guest(checks.__name__, direct(vmlinuz, old, KERNEL_ARGS.get(checks, "")), LANES[checks]), frames, checks.__name__, not old)
     try:
         t.boot()
         checks(t)
@@ -796,7 +966,7 @@ def lane(vmlinuz, frames, checks):
 def main():
     os.makedirs(OUT, exist_ok=True)
     vmlinuz, modules = kernel()
-    initramfs(modules)
+    initramfs(modules if os.environ.get("KERNEL") else globals()["modules"]()[2])
     more, toggle = "%d,%d" % MORE, "%d,%d" % TOGGLE
     frames = {
         "start": render("start"),
@@ -804,11 +974,13 @@ def main():
         "keyed": render("keyed", "tab", "tab", "enter", "enter", "enter", "backtab", "enter"),
         "slid": render("slid", "tab", "tab", "enter", "enter", "enter", "backtab", "enter", "tab", "tab", "enter"),
         "twenty": render("twenty", "tab", "tab", *["enter"] * 20),
+        "form0": render("form0", app="widgets"),
+        "bar": render("bar", *FORM[:5], "wheel:300,216,99", app="widgets"),
         "form": render("form", *FORM, app="widgets"),
     }
     lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     # The longest first, so that it isn't what everything ends up waiting for.
-    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card))
+    lanes.sort(key=lambda f: f not in (switch, hwtest, turned, old_card, touchpad))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")

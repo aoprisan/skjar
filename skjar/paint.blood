@@ -36,7 +36,14 @@ priv fn paint<Msg>(mut u: Ui<Msg>, damage: IRect) {
         match u.shown.nodes[i].kind {
             .Col => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
             .Row => if look.bg is .Some(c) { u.surface.fill_round(r, look.radius, c) }
-            .Label => { let _ = u.surface.text(u.font, r.x, r.y, u.shown.nodes[i].text, t.text) }
+            .Label => { let _ = u.surface.text(u.font, r.x, r.y, u.font.cut(u.shown.nodes[i].text, r.w), t.text) }
+            .Text => {
+                let y = r.y
+                for (a, b) in u.font.wrap(u.shown.nodes[i].text, r.w) {
+                    let _ = u.surface.text(u.font, r.x, y, u.shown.nodes[i].text[a..b], t.text)
+                    y += u.font.height()
+                }
+            }
             .Button => {
                 u.surface.frame(r, look.radius, t.accent, ring)
                 let tw = u.font.width(u.shown.nodes[i].text)
@@ -88,7 +95,6 @@ priv fn Ui.paint_list<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) 
     let high = row_height(u.font)
     let top = scroll_of(u, i)
     let count = u.shown.nodes[i].items.len().to_i64()
-    let all = count * high
     // Room for the scroll bar, whether or not there is one, so that lines don't move.
     let line = inner.w - 10
     let was = u.surface.clip
@@ -104,10 +110,9 @@ priv fn Ui.paint_list<Msg>(mut u: Ui<Msg>, i: u64, r: IRect, ring: Option<u32>) 
         u.surface.clip = was.clip(inner)
         k += 1
     }
-    if all > inner.h {
-        let size = std.num.max(inner.h * inner.h / all, 16)
-        let y = inner.y + (inner.h - size) * top / (all - inner.h)
-        u.surface.fill_round(IRect { x: inner.x + inner.w - 5, y, w: 4, h: size }, 2, u.theme.text)
+    if bar_of(u, i) is .Some(bar) {
+        let held = u.on_bar && find_node(u, u.pressed) == .Some(i)
+        u.surface.fill_round(bar, 2, if held { u.theme.accent } else { u.theme.text })
     }
     u.surface.clip = was
 }

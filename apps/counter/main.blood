@@ -1,6 +1,7 @@
 /// `counter --screen [CARD [TTY [SECONDS [DEGREES]]]]` runs on the display: mouse, touch, Tab, Enter and Space
 /// work, Ctrl-Alt-Fn switches consoles, and Escape ends it. So do SECONDS (60) without input, in case
-/// none of your devices work; 0 means never. DEGREES (0, 90, 180 or 270) turns the picture clockwise.
+/// none of your devices work; 0 means never. DEGREES (0, 90, 180 or 270) turns the picture clockwise;
+/// without it, or with `auto`, the kernel says how the panel is mounted.
 /// CARD may be an fbdev such as `/dev/fb0`. Run it from a text console.
 ///
 /// `counter [WIDTH HEIGHT [EVENT...]]` draws headless and writes `counter.png`. An EVENT is a key such
@@ -69,13 +70,13 @@ fn guarded(args: Vec<str>) -> u8
     let card = if args.len() > 0 { args[0].clone() } else { "/dev/dri/card0" }
     let tty = if args.len() > 1 { args[1].clone() } else { "/dev/tty" }
     let hold = if args.len() > 2 { args[2].clone() } else { "60" }
-    let turn = if args.len() > 3 { args[3].clone() } else { "0" }
+    let turn = if args.len() > 3 { args[3].clone() } else { "auto" }
     let end = skjar.guard(tty, ["--child", card, tty.clone(), hold, turn]) catch { e => fail Fault { msg: "can't run the UI: $e" } }
     std.sys.Stdio.eprintln("counter: UI ended ${end.exit}, console restored: ${end.restored}")
     end.status()
 }
 
-fn child(card: str, path: str, patience: u64, turn: skjar.Turn)
+fn child(card: str, path: str, patience: u64, turn: Option<skjar.Turn>)
     needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { Fault }
 {
@@ -114,8 +115,9 @@ fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
     }
 }
 
-fn degrees(s: str) -> skjar.Turn fails { Fault } {
-    skjar.Turn.of_degrees(number(s)?) ?? { fail Fault { msg: "$s is not 0, 90, 180 or 270" } }
+fn degrees(s: str) -> Option<skjar.Turn> fails { Fault } {
+    if s == "auto" { return .None }
+    .Some(skjar.Turn.of_degrees(number(s)?) ?? { fail Fault { msg: "$s is not auto, 0, 90, 180 or 270" } })
 }
 
 fn number(s: str) -> u64 fails { Fault } {

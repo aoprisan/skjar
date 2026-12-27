@@ -129,17 +129,20 @@ test "axis scaling reaches both edges and survives any range" {
 priv fn any_record(mut t: std.Tape) -> InputEvent {
     let kinds: [u16; 6] = [0, 1, 2, 3, 4, 0xffff]
     let codes: [u16; 18] = [0, 1, 3, 15, 28, 29, 42, 56, 58, 60, 0x2f, 0x35, 0x36, 0x39, 0x110, 0x14a, 0x3ff, 0xffff]
+    // Clocks may stand still, jump or go back.
+    let times: [i64; 6] = [0, 1, 300_000, -1, std.i64.MIN, std.i64.MAX]
     let values: [i32; 9] = [0, 1, 2, -1, 63, 64, 500, std.i32.MIN, std.i32.MAX]
     let kind = kinds[t.pick(6)]
     let code = if t.pick(8) == 0 { t.draw<u16>() } else { codes[t.pick(18)] }
     let value = if t.pick(4) == 0 { t.draw<i32>() } else { values[t.pick(9)] }
-    InputEvent { kind, code, value }
+    InputEvent { sec: times[t.pick(6)], usec: times[t.pick(6)], kind, code, value }
 }
 
 test "fuzz: any records keep the pointer on the screen and pair every press with a release" {
     verify.property(seed: 7, trials: 3000) { mut t =>
-        let hows = [Pointing.None, .Touch, .Panel, .Tablet]
-        let d = device(hows[t.pick(4)])
+        let hows = [Pointing.None, .Touch, .Panel, .Tablet, .Pad]
+        let d = device(hows[t.pick(5)])
+        if t.pick(3) == 0 { d.ax = Axis { min: std.i32.MIN, max: std.i32.MAX, res: 1 } }
         let s = Seat.new(t.uint_span(1, 4000).to_i64(), t.uint_span(1, 4000).to_i64())
         let out: Vec<Event> = []
         let good = true
@@ -148,8 +151,10 @@ test "fuzz: any records keep the pointer on the screen and pair every press with
             if s.x < 0 || s.y < 0 || s.x >= s.w || s.y >= s.h { good = false }
         }
         let down = false
+        let rolling = false
         for e in out {
             match e {
+                .Scroll { by, .. } => { if by == 0 && !rolling { good = false }; rolling = by != 0 }
                 // A press may go unanswered (lost records) but no release comes from nowhere.
                 .Down { x, y } => { if x < 0 || y < 0 || x >= s.w || y >= s.h { good = false }; down = true }
                 .Up { .. } => { if !down { good = false }; down = false }
@@ -196,4 +201,68 @@ test "on a turned panel a touch lands on what is shown there; a mouse isn't turn
         let _ = play(mut m, mut s, [(2, 0, 7), (2, 1, -5), (0, 0, 0)])
         assert (s.x, s.y) == (107, 695)
     }
+}
+
+/// A touchpad 100 mm wide with 10 units a millimetre, and what it reports `ms` after the start.
+priv fn pad() -> Decoder { Decoder { how: .Pad, ax: Axis { max: 1000, res: 10 }, ay: Axis { max: 600, res: 10 } } }
+
+priv fn at_ms(mut d: Decoder, mut s: Seat, ms: i64, all: [(u16, u16, i32)]) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for r in all { d.feed(mut s, InputEvent { usec: ms * 1000, kind: r.0, code: r.1, value: r.2 }, mut out) }
+    d.feed(mut s, InputEvent { usec: ms * 1000 }, mut out)
+    out
+}
+
+test "touchpad: a tap clicks where the pointer is, a long or moving touch doesn't" {
+    let d = pad()
+    let s = Seat.new(1000, 1000)
+    assert at_ms(mut d, mut s, 0, [(3, 0x39, 1), (3, 0x35, 100), (3, 0x36, 100)]).is_empty()
+    // It trembles by less than a millimetre, and the pointer stays.
+    assert at_ms(mut d, mut s, 50, [(3, 0x35, 104)]).is_empty()
+    assert at_ms(mut d, mut s, 100, [(3, 0x39, -1)]) == [Event.Down { x: 500, y: 500 }, .Up { x: 500, y: 500 }]
+    assert s.cursor
+    let _ = at_ms(mut d, mut s, 1000, [(3, 0x39, 2)])
+    assert at_ms(mut d, mut s, 1300, [(3, 0x39, -1)]).is_empty()
+    assert (s.x, s.y) == (500, 500)
+}
+
+test "touchpad: slow is 6 pixels a millimetre, fast is 18, and putting a finger elsewhere is no movement" {
+    let d = pad()
+    let s = Seat.new(1000, 1000)
+    let _ = at_ms(mut d, mut s, 0, [(3, 0x39, 1), (3, 0x35, 100), (3, 0x36, 100)])
+    let _ = at_ms(mut d, mut s, 300, [])
+    for i in 1i64..11 { let _ = at_ms(mut d, mut s, 300 + i * 100, [(3, 0x35, 100 + i.to_i32())]) }
+    assert (s.x, s.y) == (506, 500)
+    assert at_ms(mut d, mut s, 1400, [(3, 0x39, -1)]).is_empty()
+    let _ = at_ms(mut d, mut s, 1500, [(3, 0x39, 2), (3, 0x35, 900), (3, 0x36, 500)])
+    assert (s.x, s.y) == (506, 500)
+    let _ = at_ms(mut d, mut s, 1510, [(3, 0x36, 400)])
+    assert (s.x, s.y) == (506, 320)
+}
+
+test "touchpad: two fingers scroll without moving the pointer, and say when they let go" {
+    let d = pad()
+    let s = Seat.new(1000, 1000)
+    let _ = at_ms(mut d, mut s, 0, [(3, 0x2f, 0), (3, 0x39, 1), (3, 0x35, 100), (3, 0x36, 300)])
+    let _ = at_ms(mut d, mut s, 10, [(3, 0x2f, 1), (3, 0x39, 2), (3, 0x35, 400), (3, 0x36, 300)])
+    assert at_ms(mut d, mut s, 20, [(3, 0x2f, 0), (3, 0x36, 280), (3, 0x2f, 1), (3, 0x36, 279)]) == [Event.Scroll { x: 500, y: 500, by: -21 }]
+    assert at_ms(mut d, mut s, 30, [(3, 0x39, -1)]) == [Event.Scroll { x: 500, y: 500, by: 0 }]
+    // The finger that is still there does nothing more.
+    assert at_ms(mut d, mut s, 40, [(3, 0x2f, 0), (3, 0x35, 900)]).is_empty()
+    assert at_ms(mut d, mut s, 50, [(3, 0x39, -1)]).is_empty()
+    assert (s.x, s.y) == (500, 500)
+}
+
+test "touchpad: pressing it with one finger and moving another drags" {
+    let d = pad()
+    let s = Seat.new(1000, 1000)
+    assert at_ms(mut d, mut s, 0, [(3, 0x39, 1), (3, 0x35, 100), (3, 0x36, 300), (1, 0x110, 1)]) == [Event.Down { x: 500, y: 500 }]
+    let _ = at_ms(mut d, mut s, 100, [(3, 0x2f, 1), (3, 0x39, 2), (3, 0x35, 400), (3, 0x36, 300)])
+    assert at_ms(mut d, mut s, 200, [(3, 0x35, 410)]) == [Event.Move { x: 506, y: 500 }]
+    assert at_ms(mut d, mut s, 300, [(1, 0x110, 0), (3, 0x39, -1), (3, 0x2f, 0), (3, 0x39, -1)]) == [Event.Up { x: 506, y: 500 }]
+}
+
+test "records carry their time" {
+    let raw = [2u8, 0, 0, 0, 0, 0, 0, 0, 5, 1, 0, 0, 0, 0, 0, 0, 3, 0, 0x35, 0, 9, 0, 0, 0]
+    assert records(raw) == [InputEvent { sec: 2, usec: 261, kind: 3, code: 0x35, value: 9 }]
 }

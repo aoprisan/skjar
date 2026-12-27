@@ -35,6 +35,7 @@ int main(void) {
   S(drm_mode_card_res); O(drm_mode_card_res, connector_id_ptr); O(drm_mode_card_res, count_fbs); O(drm_mode_card_res, max_height);
   S(drm_mode_modeinfo); O(drm_mode_modeinfo, vrefresh); O(drm_mode_modeinfo, name);
   S(drm_mode_get_connector); O(drm_mode_get_connector, count_modes); O(drm_mode_get_connector, connection);
+  N(DRM_IOCTL_MODE_GETPROPERTY); S(drm_mode_get_property); O(drm_mode_get_property, name); O(drm_mode_get_property, count_enum_blobs);
   S(drm_mode_get_encoder); S(drm_mode_crtc); O(drm_mode_crtc, mode); S(drm_mode_crtc_page_flip);
   S(drm_mode_create_dumb); O(drm_mode_create_dumb, size); S(drm_mode_map_dumb); S(drm_mode_destroy_dumb);
   S(drm_mode_fb_cmd); S(drm_mode_fb_dirty_cmd); S(drm_event_vblank);

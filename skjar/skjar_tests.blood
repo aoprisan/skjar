@@ -36,6 +36,7 @@ test "abi sizes match tools/abi.c" {
     assert std.mem.size_of<GetEncoder>() == 20
     assert std.mem.size_of<PageFlip>() == 24
     assert std.mem.size_of<PollFd>() == 8
+    assert std.mem.size_of<Property>() == 64
     assert std.mem.size_of<FbVar>() == 160
     assert std.mem.size_of<FbFix>() == 80
     assert std.mem.size_of<PollPair>() == 16
