@@ -1,33 +1,39 @@
 #!/usr/bin/env python3
-"""Runs skjar on a real kernel in QEMU and checks that the text console always comes back.
+"""Runs skjar on a real kernel in QEMU: input, console switches, and getting the text console back.
 
     python3 tools/qemu.py            # from the repository root, after building the apps
 
-Boots a small Linux with virtio-gpu, starts the counter by typing at the text console on tty1,
-compares the screen with the headless render, then ends the UI in several ways. After each, it
-types at the console again and wants the same picture as before the UI ever ran.
+Boots a small Linux with virtio-gpu and starts the counter by typing at the text console on tty1.
+Each function in LANES gets a guest of its own. They drive the counter by mouse, tablet, touch and
+keyboard and compare the screen with the headless render; switch consoles and back; and end the UI
+in several ways, after which typing at the console must work and show the same picture as before.
+
+    python3 tools/qemu.py touch switch      # only these
 
 Needs qemu-system-x86_64, busybox (static), cpio, zstd and, unless KERNEL and MODULES are set,
-apt-get on Ubuntu to download a kernel into out/qemu. Four guests run at once, one per group of checks. KERNEL is a vmlinuz; MODULES is its
-lib/modules/VERSION. Runs without KVM. Screenshots stay in out/qemu.
+apt-get on Ubuntu to download a kernel into out/qemu. As many guests run at once as there are CPUs. KERNEL is a vmlinuz; MODULES is its
+lib/modules/VERSION. Runs without KVM. Screenshots stay in out/qemu, one folder for each guest.
 """
 import concurrent.futures, glob, json, os, re, shutil, socket, struct, subprocess, sys, time, zlib
 
 W, H = 1280, 800
 OUT = os.path.abspath("out/qemu")
 APPS = ["counter", "outputs"]
+MODS = ["virtio_dma_buf", "virtio-gpu", "virtio_input"]
+# Where the counter has them at 1280x800.
+MORE, TOGGLE = (1208, 96), (1212, 179)
 INIT = r"""#!/bin/sh
 export PATH=/bin
 mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
 mkdir -p /dev/pts; mount -t devpts d /dev/pts
-for m in virtio_dma_buf virtio-gpu; do insmod /mod/$m.ko; done
+for m in virtio_dma_buf virtio-gpu virtio_input; do insmod /mod/$m.ko; done
 n=0; while [ ! -e /dev/dri/card0 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
 echo 0 > /proc/sys/kernel/printk
 echo 0 > /sys/class/graphics/fbcon/cursor_blink
 # A cursor that blinks or not would make two screenshots of the same text differ.
-printf '\033[?25l' > /dev/tty1
+for t in 1 2; do printf '\033[?25l' > /dev/tty$t; done
 export PS1='$ '
-while true; do setsid sh -c 'exec sh -i </dev/tty1 >/dev/tty1 2>&1'; done &
+for t in 1 2; do while true; do setsid sh -c "exec sh -i </dev/tty$t >/dev/tty$t 2>&1"; done & done
 PS1= exec setsid sh -c 'exec </dev/ttyS0 >/dev/ttyS0 2>&1; stty -echo; echo guest ready; exec sh'
 """
 # Runs on the guest's serial line: Ubuntu's busybox has no pgrep.
@@ -77,7 +83,7 @@ def initramfs(modules):
             os.makedirs(root + os.path.dirname(lib), exist_ok=True)
             shutil.copy(lib, root + lib)
     shutil.copytree("skjar/fonts", f"{root}/skjar/fonts")
-    for m in ["virtio_dma_buf", "virtio-gpu"]:
+    for m in MODS:
         src = glob.glob(f"{modules}/kernel/drivers/**/{m}.ko*", recursive=True)[0]
         if src.endswith(".zst"):
             run("zstd", "-dqf", src, "-o", f"{root}/mod/{m}.ko")
@@ -128,8 +134,22 @@ def read_png(path):
     return w, h, bytes(out)
 
 
+def read_ppm(path):
+    kind, size, top, px = open(path, "rb").read().split(b"\n", 3)
+    assert kind == b"P6" and top == b"255"
+    w, h = map(int, size.split())
+    return w, h, px
+
+
+def render(name, *events):
+    """What the counter draws headless after these events."""
+    run(os.path.abspath("out/counter"), str(W), str(H), *events, capture_output=True)
+    os.replace("counter.png", f"{OUT}/{name}.png")
+    return read_png(f"{OUT}/{name}.png")
+
+
 class Guest:
-    def __init__(self, vmlinuz, name):
+    def __init__(self, vmlinuz, name, devices):
         self.dir = f"{OUT}/{name}"
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir)
@@ -138,7 +158,8 @@ class Guest:
             "-kernel", vmlinuz, "-initrd", f"{OUT}/initramfs",
             "-append", "console=ttyS0 quiet fbcon=nodefer panic=-1", "-no-reboot", "-nic", "none",
             "-vga", "none", "-device", f"virtio-gpu-pci,xres={W},yres={H}", "-display", "none",
-            "-serial", f"unix:{self.dir}/serial,server=on,wait=off", "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off"])
+            "-serial", f"unix:{self.dir}/serial,server=on,wait=off", "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off",
+            *[a for d in devices for a in ("-device", d)]])
         self.serial, self.qmp = self.dial("serial"), self.dial("qmp").makefile("rw")
         self.qmp.readline()
         self.ask("qmp_capabilities")
@@ -196,13 +217,22 @@ class Guest:
     def type(self, text):
         names = {" ": "spc", "/": "slash", "\n": "ret"}
         for ch in text:
-            self.ask("send-key", keys=[{"type": "qcode", "data": names.get(ch, ch)}])
-            time.sleep(0.15)
+            self.press(names.get(ch, ch))
+
+    def press(self, *keys):
+        self.ask("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
+        time.sleep(0.15)
+
+    def send(self, *events):
+        """One packet of mouse, tablet or touch events, each a (type, data) pair."""
+        self.ask("input-send-event", events=[{"type": t, "data": d} for t, d in events])
+        time.sleep(0.1)
 
     def shot(self, name):
-        path = f"{self.dir}/{name}.png"
-        self.ask("screendump", filename=path, format="png")
-        return read_png(path)
+        """The PNG is for people; decoding it here would be slow."""
+        for kind in ["png", "ppm"]:
+            self.ask("screendump", filename=f"{self.dir}/{name}.{kind}", format=kind)
+        return read_ppm(f"{self.dir}/{name}.ppm")
 
     def console(self, name, limit=15):
         """Types `sh /t/mark`. Returns whether the keys arrived, and what the screen shows then."""
@@ -220,8 +250,8 @@ class Guest:
 class Lane:
     """One guest and the checks made in it."""
 
-    def __init__(self, vmlinuz, want, name):
-        self.g, self.want, self.name = Guest(vmlinuz, name), want, name
+    def __init__(self, vmlinuz, frames, name, devices):
+        self.g, self.frames, self.name = Guest(vmlinuz, name, devices), frames, name
         self.log, self.failed = [], 0
 
     def say(self, text):
@@ -241,13 +271,40 @@ class Lane:
     def start(self, script):
         self.g.sh("rm -f /tmp/log")
         self.g.type(f"sh /t/{script}\n")
-        self.g.until("cat /tmp/log 2>&1", "holding", 60)
+        self.g.until("cat /tmp/log 2>&1", "running", 60)
 
     def kill(self, sig, role):
         """`role` is --screen for the parent or --child for the UI."""
         got = self.g.sh(f"p=$(pid_of {role}); echo pid $p; kill -{sig} $p")
         if not re.fullmatch(r"pid \d+\n", got):
             raise RuntimeError(f"kill -{sig} {role}: {got!r}")
+
+    def logs(self, what, line):
+        """The counter prints its state after each message, so this proves that the input arrived."""
+        try:
+            self.g.until("tail -n 1 /tmp/log", line, 10)
+            self.check(what, True)
+        except TimeoutError as e:
+            self.check(f"{what}: {e}", False)
+
+    def sees(self, what, want, cursor=None):
+        """The screen shows `want`, and a cursor only at `cursor`."""
+        name, end = re.sub(r"\W+", "-", what), time.time() + 5
+        while True:
+            now = self.g.shot(name)[2]
+            if cursor is None:
+                ok = now == want[2]
+            else:
+                def cut(px, inside):
+                    x, y = cursor
+                    rows = [px[r * W * 3:(r + 1) * W * 3] for r in range(H)]
+                    if inside:
+                        return [r[x * 3:(x + 12) * 3] for r in rows[y:y + 19]]
+                    return rows[:y] + [r[:x * 3] + r[(x + 12) * 3:] for r in rows[y:y + 19]] + rows[y + 19:]
+                ok = cut(now, False) == cut(want[2], False) and cut(now, True) != cut(want[2], True)
+            if ok or time.time() > end:
+                return self.check(what, ok)
+            time.sleep(0.3)
 
     def ended(self, code):
         log = self.g.until("cat /tmp/log", "code ")
@@ -263,9 +320,10 @@ class Lane:
 def killed(t):
     t.say(t.g.sh("uname -r; outputs").strip())
     t.start("ui")
-    t.check("the screen is the headless render, pixel for pixel", t.g.shot("counter") == t.want)
+    t.sees("the screen is the headless render, pixel for pixel", t.frames["start"])
+    # Letters, spaces and Enter mean nothing to the counter while nothing has focus.
     typed, now = t.g.console("typed-under-ui", 3)
-    t.check("typing under the UI reaches no shell and changes no pixel", not typed and now == t.want)
+    t.check("typing under the UI reaches no shell and changes no pixel", not typed and now == t.frames["start"])
     t.kill("KILL", "--child")
     t.ended(1)
     t.back("after SIGKILL to the UI")
@@ -299,8 +357,133 @@ def unsupervised(t):
     t.check("control: with no parent, SIGKILL leaves the console dead", not typed and now != t.text)
 
 
-def lane(vmlinuz, want, checks):
-    t = Lane(vmlinuz, want, checks.__name__)
+def button(down, which="left"):
+    return "btn", {"down": down, "button": which}
+
+
+def mouse(t):
+    def move(dx, dy):
+        t.g.send(("rel", {"axis": "x", "value": dx}), ("rel", {"axis": "y", "value": dy}))
+
+    t.start("ui")
+    move(MORE[0] - W // 2, MORE[1] - H // 2)
+    t.sees("moving shows a cursor there and changes nothing else", t.frames["start"], MORE)
+    for _ in range(2):
+        t.g.send(button(True))
+        t.g.send(button(False))
+    t.logs("two clicks", "n 2, dim false")
+    t.g.send(button(True))
+    move(0, 300)
+    t.g.send(button(False))
+    move(TOGGLE[0] - MORE[0], TOGGLE[1] - MORE[1] - 300)
+    t.g.send(button(True))
+    t.g.send(button(False))
+    t.logs("sliding off a button cancels it; the toggle works", "n 2, dim true")
+    t.sees("the screen agrees", t.frames["pointed"], TOGGLE)
+
+
+def tablet(t):
+    def move(x, y):
+        t.g.send(*[("abs", {"axis": a, "value": round(v * 32767 / (n - 1))}) for a, v, n in [("x", x, W), ("y", y, H)]])
+
+    t.start("ui")
+    for at in [MORE, MORE, TOGGLE]:
+        move(*at)
+        t.g.send(button(True))
+        t.g.send(button(False))
+    t.logs("clicks land where the tablet points", "n 2, dim true")
+    t.sees("the screen agrees", t.frames["pointed"], TOGGLE)
+    move(W - 1, H - 1)
+    time.sleep(0.5)
+    t.check("a cursor at the last pixel hurts nothing", "running" in t.g.sh("cat /tmp/log") and t.g.sh("pid_of --child") != "")
+
+
+def touch(t):
+    ids = iter(range(1, 1000))
+
+    def finger(slot, down, at=None):
+        kind, id = ("begin", next(ids)) if down else ("end", -1)
+        ev = [("mtt", {"type": kind, "slot": slot, "tracking-id": id, "axis": "x", "value": 0})]
+        for axis, v, n in [("x", at[0], W), ("y", at[1], H)] if at else []:
+            ev.append(("mtt", {"type": "data", "slot": slot, "tracking-id": id, "axis": axis, "value": round(v * 32767 / (n - 1))}))
+        t.g.send(*ev)
+
+    t.start("ui")
+    finger(0, True, MORE)
+    finger(0, False)
+    t.logs("a tap", "n 1, dim false")
+    # The kernel leaves out a position that hasn't changed since the slot's last contact.
+    finger(0, True, MORE)
+    finger(0, False)
+    t.logs("a second tap on the same spot", "n 2, dim false")
+    finger(0, True, TOGGLE)
+    finger(1, True, MORE)
+    finger(1, False)
+    finger(0, False)
+    t.logs("a second finger doesn't disturb the first", "n 2, dim true")
+    t.sees("the screen agrees, with no cursor", t.frames["pointed"])
+
+
+def keys(t):
+    t.start("ui")
+    for k in [["tab"], ["tab"], ["ret"], ["spc"], ["ret"], ["shift", "tab"], ["spc"]]:
+        t.g.press(*k)
+    t.logs("tab, enter, space and shift-tab", "n 2, dim false")
+    t.sees("the screen agrees", t.frames["keyed"])
+    used = "p=$(pid_of --child); cut -d ' ' -f 14,15 /proc/$p/stat; grep ctxt /proc/$p/status"
+    before = t.g.sh(used)
+    time.sleep(4)
+    t.check("four idle seconds: no CPU time and not one wake-up", "ctxt" in before and t.g.sh(used) == before)
+    t.g.press("esc")
+    t.ended(0)
+    t.back("after Escape")
+
+
+def switch(t):
+    active = "cat /sys/class/tty/tty0/active"
+
+    def go(to, by_key):
+        t.g.press("ctrl", "alt", f"f{to}") if by_key else t.g.sh(f"chvt {to}")
+        t.g.until(active, f"tty{to}", 10)
+
+    go(2, True)
+    typed, other = t.g.console("tty2-before")
+    go(1, True)
+    t.start("ui")
+    t.g.press("tab")
+    t.g.press("tab")
+    good = typed
+    for i in range(1, 21):
+        # By Ctrl-Alt-Fn, which the UI must see to itself, and by another program.
+        go(2, i % 2 == 1)
+        if i in (1, 10, 20):
+            typed, now = t.g.console("tty2")
+            t.check(f"trip {i}: the other console shows its text and takes typing", typed and now == other)
+        else:
+            t.g.press("ret")
+        go(1, i % 2 == 1)
+        t.g.press("ret")
+        got = t.g.until("tail -n 1 /tmp/log", f"n {i},", 10)
+        good = good and f"n {i}, dim false" in got
+    t.check("20 trips: after each, one Enter counts once and those typed elsewhere never", good)
+    t.sees("the screen agrees", t.frames["twenty"])
+    go(2, True)
+    t.kill("KILL", "--child")
+    t.g.until("cat /tmp/log", "code ")
+    typed, now = t.g.console("tty2-after")
+    t.check("SIGKILL while away: the other console doesn't notice", typed and now == other)
+    go(1, True)
+    t.back("after SIGKILL while away")
+
+
+LANES = {
+    killed: [], told: [], stuck: [], unsupervised: [], keys: [], switch: [],
+    mouse: ["virtio-mouse-pci"], tablet: ["virtio-tablet-pci"], touch: ["virtio-multitouch-pci"],
+}
+
+
+def lane(vmlinuz, frames, checks):
+    t = Lane(vmlinuz, frames, checks.__name__, LANES[checks])
     try:
         t.boot()
         checks(t)
@@ -317,12 +500,18 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     vmlinuz, modules = kernel()
     initramfs(modules)
-    run(os.path.abspath("out/counter"), str(W), str(H), capture_output=True)
-    os.replace("counter.png", f"{OUT}/expected.png")
-    want = read_png(f"{OUT}/expected.png")
-    lanes = [killed, told, stuck, unsupervised]
-    with concurrent.futures.ThreadPoolExecutor(len(lanes)) as pool:
-        failed = sum(pool.map(lambda c: lane(vmlinuz, want, c), lanes))
+    more, toggle = "%d,%d" % MORE, "%d,%d" % TOGGLE
+    frames = {
+        "start": render("start"),
+        "pointed": render("pointed", more, more, toggle),
+        "keyed": render("keyed", "tab", "tab", "enter", "enter", "enter", "backtab", "enter"),
+        "twenty": render("twenty", "tab", "tab", *["enter"] * 20),
+    }
+    lanes = [f for f in LANES if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    # The longest first, so that it isn't what everything ends up waiting for.
+    lanes.sort(key=lambda f: f is not switch)
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        failed = sum(pool.map(lambda c: lane(vmlinuz, frames, c), lanes))
     print(f"{failed} failed" if failed else "all passed")
     return 1 if failed else 0
 

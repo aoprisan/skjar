@@ -4,12 +4,12 @@ namespace skjar
 
 /// What was being tried, and the kernel's error number.
 @derive(Copy, Eq, Show)
-pub struct DrmError { pub what: Step, pub code: i32 }
+pub struct ScreenError { pub what: Step, pub code: i32 }
 
 @derive(Copy, Eq, Show)
-pub enum Step { Open, List, NoDisplay, Buffer, SetMode, Flip, FlipLate }
+pub enum Step { Open, List, NoDisplay, Buffer, SetMode, Flip, FlipLate, Master, Console, NoInput, Loop }
 
-pub fn DrmError.message(e: DrmError) -> str {
+pub fn ScreenError.message(e: ScreenError) -> str {
     let why = match e.what {
         .Open => "can't open the card"
         .List => "can't list the card's outputs"
@@ -17,6 +17,10 @@ pub fn DrmError.message(e: DrmError) -> str {
         .Buffer => "can't create a scan-out buffer"
         .SetMode => "can't set the display mode"
         .Flip => "can't flip to the next frame"
+        .Master => "can't hand the display over"
+        .Console => "can't take the text console"
+        .NoInput => return "no input device I may read; without one nothing could end the UI"
+        .Loop => return "waiting for input failed"
         .FlipLate => return "the display never finished a flip"
     }
     if e.code == 13 || e.code == 1 { return "$why: not allowed, or another program owns the display (errno ${e.code})" }
@@ -67,19 +71,19 @@ pub fn Card.choose(c: Card) -> Option<Choice> {
     .None
 }
 
-pub fn open_card(path: str) -> std.os.Fd needs { std.os.Libc } fails { DrmError } {
-    let raw = std.os.Libc.open(path, 0x80002, 0) catch { std.os.Errno { code } => fail DrmError { what: .Open, code } }
+pub fn open_card(path: str) -> std.os.Fd needs { std.os.Libc } fails { ScreenError } {
+    let raw = std.os.Libc.open(path, 0x80002, 0) catch { std.os.Errno { code } => fail ScreenError { what: .Open, code } }
     std.os.from_raw(raw)
 }
 
 /// Asks for connectors, encoders, modes and CRTCs. Sets nothing.
-pub fn Card.scan(fd: i32) -> Card needs { Kernel, std.Unsafe } fails { DrmError } {
-    let s = Scratch.new(SCRATCH) catch { std.os.Errno { code } => fail DrmError { what: .List, code } }
+pub fn Card.scan(fd: i32) -> Card needs { Kernel, std.Unsafe } fails { ScreenError } {
+    let s = Scratch.new(SCRATCH) catch { std.os.Errno { code } => fail ScreenError { what: .List, code } }
     let got = try scan_with(fd, s)
     s.close()
     match move got {
         .Ok(card) => card
-        .Err(std.os.Errno { code }) => fail DrmError { what: .List, code }
+        .Err(std.os.Errno { code }) => fail ScreenError { what: .List, code }
     }
 }
 
@@ -166,6 +170,8 @@ pub linear struct Display {
     /// The back buffer is `odd`.
     priv odd_next: bool
     priv behind: Behind
+    /// A flip is on its way; the back buffer is still being shown.
+    priv pending: bool
     pub at: Choice
 }
 
@@ -173,14 +179,14 @@ pub fn Display.width(d: Display) -> u64 { d.at.mode.hdisplay.to_u64() }
 pub fn Display.height(d: Display) -> u64 { d.at.mode.vdisplay.to_u64() }
 
 /// Takes the first usable output of `card` at its preferred mode, black until the first `present`.
-pub fn Display.open(path: str) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { DrmError } {
+pub fn Display.open(path: str) -> Display needs { Kernel, std.os.Libc, std.Unsafe } fails { ScreenError } {
     let card = open_card(path)?
     let fd = card.borrow().raw_fd()
     match move (try start(fd)) {
         .Ok(up) => {
             let Started { even, odd, at } = move up
             let area = IRect { x: 0, y: 0, w: at.mode.hdisplay.to_i64(), h: at.mode.vdisplay.to_i64() }
-            Display { card: move card, even: move even, odd: move odd, odd_next: true, behind: Behind.new(area), at }
+            Display { card: move card, even: move even, odd: move odd, odd_next: true, behind: Behind.new(area), pending: false, at }
         }
         .Err(e) => {
             let _ = (try std.os.close(move card)).is_ok()
@@ -191,22 +197,22 @@ pub fn Display.open(path: str) -> Display needs { Kernel, std.os.Libc, std.Unsaf
 
 priv linear struct Started { even: Buffer, odd: Buffer, at: Choice }
 
-priv fn start(fd: i32) -> Started needs { Kernel, std.Unsafe } fails { DrmError } {
-    let at = Card.scan(fd)?.choose() ?? { fail DrmError { what: .NoDisplay, code: 0 } }
+priv fn start(fd: i32) -> Started needs { Kernel, std.Unsafe } fails { ScreenError } {
+    let at = Card.scan(fd)?.choose() ?? { fail ScreenError { what: .NoDisplay, code: 0 } }
     let w = at.mode.hdisplay.to_u32()
     let h = at.mode.vdisplay.to_u32()
-    let even = Buffer.new(fd, w, h) catch { std.os.Errno { code } => fail DrmError { what: .Buffer, code } }
+    let even = Buffer.new(fd, w, h) catch { std.os.Errno { code } => fail ScreenError { what: .Buffer, code } }
     let odd = Buffer.new(fd, w, h) catch {
         std.os.Errno { code } => {
             even.close(fd)
-            fail DrmError { what: .Buffer, code }
+            fail ScreenError { what: .Buffer, code }
         }
     }
     set_mode(fd, at, even.fb) catch {
         std.os.Errno { code } => {
             even.close(fd)
             odd.close(fd)
-            fail DrmError { what: .SetMode, code }
+            fail ScreenError { what: .SetMode, code }
         }
     }
     Started { even: move even, odd: move odd, at }
@@ -221,33 +227,58 @@ priv fn set_mode(fd: i32, at: Choice, fb: u32) needs { Kernel, std.Unsafe } fail
     let _ = (move done)?
 }
 
-/// Copies what changed into the back buffer, flips, and waits until it is on screen. An empty
-/// `damage` does nothing.
-pub fn Display.present(mut d: Display, src: Surface, damage: IRect) needs { Kernel, std.os.Libc, std.Unsafe } fails { DrmError } {
-    if damage.is_empty() { return }
+pub fn Display.is_pending(d: Display) -> bool { d.pending }
+
+pub fn Display.fd(d: Display) -> i32 { d.card.borrow().raw_fd() }
+
+/// Copies what changed into the back buffer and asks for a flip. It is on screen once `finish`
+/// says so; until then there is no buffer to draw into.
+pub fn Display.flip(mut d: Display, src: Surface, damage: IRect) needs { Kernel, std.Unsafe } fails { ScreenError } {
+    assert !d.pending
     let area = d.behind.next(damage)
-    let fd = d.card.borrow().raw_fd()
     if d.odd_next { d.odd.map.present(src, area, false) } else { d.even.map.present(src, area, false) }
     let f = PageFlip { crtc: d.at.crtc, fb: if d.odd_next { d.odd.fb } else { d.even.fb }, flags: DRM_FLIP_EVENT }
-    let _ = Kernel.page_flip(fd, DRM_PAGE_FLIP, mut f) catch { std.os.Errno { code } => fail DrmError { what: .Flip, code } }
-    wait_flip(fd)?
-    d.odd_next = !d.odd_next
+    let _ = Kernel.page_flip(d.fd(), DRM_PAGE_FLIP, mut f) catch { std.os.Errno { code } => fail ScreenError { what: .Flip, code } }
+    d.pending = true
 }
 
-/// Sleeps until the kernel says the flip is on screen. Two seconds is far past the slowest panel.
-priv fn wait_flip(fd: i32) needs { Kernel, std.os.Libc } fails { DrmError } {
+/// Call when the card is readable.
+pub fn Display.finish(mut d: Display) needs { std.os.Libc } fails { ScreenError } {
     let raw: [u8; 1024] = [0; 1024]
-    loop {
-        let p = PollPair { a: PollFd { fd } }
-        let ready = Kernel.poll(mut p, 1, 2000) catch {
-            std.os.Errno { code } => { if code == 4 { continue }; fail DrmError { what: .Flip, code } }
-        }
-        if ready == 0 { fail DrmError { what: .FlipLate, code: 0 } }
-        let n = std.os.Libc.read(fd, mut raw) catch {
-            std.os.Errno { code } => { if code == 4 || code == 11 { continue }; fail DrmError { what: .Flip, code } }
-        }
-        if flips_in(raw[0..n.to_u64()]) > 0 { return }
+    let n = std.os.Libc.read(d.fd(), mut raw) catch {
+        std.os.Errno { code } => { if code == 4 || code == 11 { return }; fail ScreenError { what: .Flip, code } }
     }
+    if d.pending && flips_in(raw[0..n.to_u64()]) > 0 {
+        d.pending = false
+        d.odd_next = !d.odd_next
+    }
+}
+
+/// Sleeps until no flip is on its way. Two seconds is far past the slowest panel.
+pub fn Display.settle(mut d: Display) needs { Kernel, std.os.Libc } fails { ScreenError } {
+    while d.pending {
+        let p = PollPair { a: PollFd { fd: d.fd() } }
+        let ready = Kernel.poll(mut p, 1, 2000) catch {
+            std.os.Errno { code } => { if code == 4 { continue }; fail ScreenError { what: .Flip, code } }
+        }
+        if ready == 0 { fail ScreenError { what: .FlipLate, code: 0 } }
+        d.finish()?
+    }
+}
+
+/// Lets another program, or the text console, use the display.
+pub fn Display.leave(mut d: Display) needs { Kernel, std.os.Libc } fails { ScreenError } {
+    d.settle()?
+    let _ = Kernel.value(d.fd(), DRM_DROP_MASTER, 0) catch { std.os.Errno { code } => fail ScreenError { what: .Master, code } }
+}
+
+/// Takes the display back. Whoever had it may have changed anything, so both buffers start over.
+pub fn Display.enter(mut d: Display) needs { Kernel, std.Unsafe } fails { ScreenError } {
+    let _ = Kernel.value(d.fd(), DRM_SET_MASTER, 0) catch { std.os.Errno { code } => fail ScreenError { what: .Master, code } }
+    set_mode(d.fd(), d.at, if d.odd_next { d.even.fb } else { d.odd.fb }) catch {
+        std.os.Errno { code } => fail ScreenError { what: .SetMode, code }
+    }
+    d.behind = Behind.new(IRect { x: 0, y: 0, w: d.width().to_i64(), h: d.height().to_i64() })
 }
 
 /// How many finished flips a read from the card holds. Each event starts with its type and its

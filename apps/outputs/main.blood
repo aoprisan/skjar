@@ -2,7 +2,7 @@
 /// `outputs [CARD]`, by default `/dev/dri/card0`.
 namespace outputs
 
-fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fails { skjar.DrmError } {
+fn report(path: str) -> str needs { skjar.Kernel, std.os.Libc, std.Unsafe } fails { skjar.ScreenError } {
     let card = skjar.open_card(path)?
     let fd = card.borrow().raw_fd()
     let found = try skjar.Card.scan(fd)
@@ -39,7 +39,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out(report(if args.is_empty() { "/dev/dri/card0" } else { args[0] })?)?
             0
         } catch {
-            skjar.DrmError { what, code } => { std.sys.Stdio.eprintln("outputs: ${skjar.DrmError { what, code }.message()}"); 1 }
+            skjar.ScreenError { what, code } => { std.sys.Stdio.eprintln("outputs: ${skjar.ScreenError { what, code }.message()}"); 1 }
             e => { std.sys.Stdio.eprintln("outputs: can't write"); 1 }
         }
     }

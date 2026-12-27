@@ -1,0 +1,172 @@
+namespace skjar
+
+priv const WIDE: Axis = Axis { min: 0, max: 1000 }
+
+priv fn device(how: Pointing) -> Decoder { Decoder { how, ax: WIDE, ay: WIDE } }
+
+/// Feeds (type, code, value) records and returns the events.
+priv fn play(mut d: Decoder, mut s: Seat, all: [(u16, u16, i32)]) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for r in all { d.feed(mut s, InputEvent { kind: r.0, code: r.1, value: r.2 }, mut out) }
+    out
+}
+
+test "mouse: moves add up, stop at the edges, and the button acts where they end" {
+    let d = device(.None)
+    let s = Seat.new(101, 51)
+    assert play(mut d, mut s, [(2, 0, 5), (2, 1, -5), (1, 0x110, 1), (0, 0, 0)]) == [Event.Down { x: 55, y: 20 }]
+    assert s.cursor
+    assert play(mut d, mut s, [(2, 0, 9999), (2, 1, 9999), (0, 0, 0)]).is_empty()
+    assert play(mut d, mut s, [(1, 0x110, 0), (0, 0, 0)]) == [Event.Up { x: 100, y: 50 }]
+}
+
+test "touch: one finger points, the others are ignored" {
+    let d = device(.Touch)
+    let s = Seat.new(1001, 1001)
+    let down: Vec<(u16, u16, i32)> = [(3, 0x2f, 0), (3, 0x39, 7), (3, 0x35, 10), (3, 0x36, 20), (1, 0x14a, 1), (0, 0, 0)]
+    assert play(mut d, mut s, down) == [Event.Down { x: 10, y: 20 }]
+    assert !s.cursor
+    assert play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 8), (3, 0x35, 900), (3, 0x36, 900), (0, 0, 0)]).is_empty()
+    assert play(mut d, mut s, [(3, 0x39, -1), (0, 0, 0)]).is_empty()
+    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x35, 30), (3, 0x39, -1), (0, 0, 0)]) == [Event.Up { x: 30, y: 20 }]
+}
+
+test "touch: a second tap on the same spot carries no position and still lands there" {
+    let d = device(.Touch)
+    let s = Seat.new(1001, 1001)
+    let _ = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, 40), (3, 0x36, 50), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)])
+    // Another finger in another slot must not disturb what slot 0 remembers.
+    let _ = play(mut d, mut s, [(3, 0x2f, 1), (3, 0x39, 2), (3, 0x35, 700), (3, 0x36, 700), (0, 0, 0), (3, 0x39, -1), (0, 0, 0)])
+    assert play(mut d, mut s, [(3, 0x2f, 0), (3, 0x39, 3), (0, 0, 0)]) == [Event.Down { x: 40, y: 50 }]
+}
+
+test "touch: a tap within one packet, and a finger replaced within one" {
+    let d = device(.Touch)
+    let s = Seat.new(1001, 1001)
+    let tap: Vec<(u16, u16, i32)> = [(3, 0x39, 1), (3, 0x35, 4), (3, 0x36, 5), (3, 0x39, -1), (0, 0, 0)]
+    assert play(mut d, mut s, tap) == [Event.Down { x: 4, y: 5 }, .Up { x: 4, y: 5 }]
+    let _ = play(mut d, mut s, [(3, 0x39, 2), (0, 0, 0)])
+    assert play(mut d, mut s, [(3, 0x39, -1), (3, 0x39, 3), (0, 0, 0)]) == [Event.Up { x: 4, y: 5 }, .Down { x: 4, y: 5 }]
+}
+
+test "tablet and single-touch panel: absolute position, their own contact key" {
+    for how in [Pointing.Tablet, .Panel] {
+        let d = device(how)
+        let s = Seat.new(1001, 1001)
+        assert play(mut d, mut s, [(3, 0, 100), (3, 1, 200), (0, 0, 0)]).is_empty()
+        assert s.cursor == (how == .Tablet)
+        assert play(mut d, mut s, [(1, 0x14a, 1), (0, 0, 0)]) == [Event.Down { x: 100, y: 200 }]
+    }
+    // A touchpad's positions and touches mean neither.
+    let d = device(.None)
+    let s = Seat.new(1001, 1001)
+    assert play(mut d, mut s, [(3, 0, 100), (1, 0x14a, 1), (0, 0, 0)]).is_empty()
+    assert s.x == 500
+}
+
+test "keys: tab, enter, escape, repeats, shift and caps" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert play(mut d, mut s, [(1, 15, 1), (1, 15, 0), (1, 28, 1), (1, 28, 2), (1, 96, 1), (1, 1, 1)])
+        == [Event.Tab, .Activate, .Activate, .Escape]
+    assert play(mut d, mut s, [(1, 42, 1), (1, 15, 1), (1, 30, 1), (1, 2, 1), (1, 42, 0), (1, 30, 1), (1, 30, 2)])
+        == [Event.BackTab, .Char { c: 65, again: false }, .Char { c: 33, again: false }, .Char { c: 97, again: false }, .Char { c: 97, again: true }]
+    // Caps Lock changes letters only, and shift undoes it.
+    assert play(mut d, mut s, [(1, 58, 1), (1, 30, 1), (1, 2, 1), (1, 54, 1), (1, 30, 1)])
+        == [Event.Char { c: 65, again: false }, .Char { c: 49, again: false }, .Char { c: 97, again: false }]
+}
+
+test "every printable ASCII character has a key" {
+    let seen: Set<u32> = Set.new()
+    for code in 0..256 { for shift in [false, true] {
+        if us_key(code.to_u16(), shift, false) is .Some(c) { let _ = seen.insert(c) }
+    } }
+    for c in 32..127 { assert seen.contains(c.to_u32()) }
+    assert seen.len() == 95
+}
+
+test "ctrl-alt-fn asks for a console and types nothing; let_go forgets held keys" {
+    let d = device(.None)
+    let s = Seat.new(10, 10)
+    assert play(mut d, mut s, [(1, 59, 1), (1, 29, 1), (1, 30, 1), (1, 100, 1), (1, 60, 1)]).is_empty()
+    assert s.vt == .Some(2)
+    let _ = play(mut d, mut s, [(1, 88, 1)])
+    assert s.vt == .Some(12)
+    s.let_go()
+    assert play(mut d, mut s, [(1, 60, 1), (1, 30, 1)]) == [Event.Char { c: 97, again: false }]
+    assert s.vt == .None
+}
+
+test "after lost records a press is forgotten, not clicked, and the device is asked again" {
+    let d = device(.Touch)
+    let s = Seat.new(1001, 1001)
+    let _ = play(mut d, mut s, [(3, 0x39, 1), (3, 0x35, 40), (3, 0x36, 50), (0, 0, 0)])
+    assert play(mut d, mut s, [(0, 3, 0), (3, 0x39, -1), (1, 28, 1)]).is_empty()
+    assert !d.stale
+    assert play(mut d, mut s, [(0, 0, 0), (3, 0x39, -1), (0, 0, 0)]).is_empty()
+    assert d.stale
+    assert play(mut d, mut s, [(3, 0x39, 2), (0, 0, 0)]) == [Event.Down { x: 40, y: 50 }]
+}
+
+test "axis scaling reaches both edges and survives any range" {
+    assert WIDE.scale(0, 1280) == 0
+    assert WIDE.scale(1000, 1280) == 1279
+    assert WIDE.scale(-5, 1280) == 0
+    assert Axis { min: 5, max: 5 }.scale(9, 1280) == 0
+    assert Axis { min: std.i32.MIN, max: std.i32.MAX }.scale(std.i32.MAX, 1280) == 1279
+}
+
+/// Mostly codes that mean something, with some that don't.
+priv fn any_record(mut t: std.Tape) -> InputEvent {
+    let kinds: [u16; 6] = [0, 1, 2, 3, 4, 0xffff]
+    let codes: [u16; 18] = [0, 1, 3, 15, 28, 29, 42, 56, 58, 60, 0x2f, 0x35, 0x36, 0x39, 0x110, 0x14a, 0x3ff, 0xffff]
+    let values: [i32; 9] = [0, 1, 2, -1, 63, 64, 500, std.i32.MIN, std.i32.MAX]
+    let kind = kinds[t.pick(6)]
+    let code = if t.pick(8) == 0 { t.draw<u16>() } else { codes[t.pick(18)] }
+    let value = if t.pick(4) == 0 { t.draw<i32>() } else { values[t.pick(9)] }
+    InputEvent { kind, code, value }
+}
+
+test "fuzz: any records keep the pointer on the screen and pair every press with a release" {
+    verify.property(seed: 7, trials: 3000) { mut t =>
+        let hows = [Pointing.None, .Touch, .Panel, .Tablet]
+        let d = device(hows[t.pick(4)])
+        let s = Seat.new(t.uint_span(1, 4000).to_i64(), t.uint_span(1, 4000).to_i64())
+        let out: Vec<Event> = []
+        let good = true
+        for _i in 0..t.pick(120) {
+            d.feed(mut s, any_record(mut t), mut out)
+            if s.x < 0 || s.y < 0 || s.x >= s.w || s.y >= s.h { good = false }
+        }
+        let down = false
+        for e in out {
+            match e {
+                // A press may go unanswered (lost records) but no release comes from nowhere.
+                .Down { x, y } => { if x < 0 || y < 0 || x >= s.w || y >= s.h { good = false }; down = true }
+                .Up { .. } => { if !down { good = false }; down = false }
+                _ => {}
+            }
+        }
+        good
+    }
+}
+
+test "fuzz: any bytes from a device read as whole records" {
+    verify.property(seed: 11, trials: 500) { mut t =>
+        let raw = t.bytes(200)
+        records(raw).len() == raw.len() / 24
+    }
+}
+
+test "the cursor leaves no trace, at any edge" {
+    let s = Surface.new(40, 30)
+    for i in 0..s.px.len() { s.px[i] = i.to_u32() * 77 }
+    let clean = s.px.clone()
+    let spots: Vec<(i64, i64)> = [(0, 0), (39, 29), (35, 5), (3, 25)]
+    for at in spots {
+        let u = s.stamp(at.0, at.1)
+        assert s.px != clean
+        s.unstamp(move u)
+        assert s.px == clean
+    }
+}

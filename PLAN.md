@@ -20,23 +20,33 @@ Ran in QEMU 8.2 (`virtio-gpu-pci`, no KVM) on Ubuntu's 6.8.0-163 kernel, x86-64,
 - After each of these, typing at the console works and the screen equals the one from before the UI: SIGKILL to the UI, SIGTERM to the parent, SIGTERM with a stuck UI (killed after 2 s), and a normal end.
 - Control: the same UI with no parent, killed by SIGKILL, leaves the console dead.
 
-**Still to do: the same on one real machine.** There is no input until Phase 2 and the keyboard is off while the UI runs, so keep SSH open. `counter --screen` ends by itself after about 12 seconds.
+**Still to do: the same on one real machine.** Keep SSH open the first time: the keyboard belongs to the UI while it runs. Escape ends `counter --screen`, and so do 60 seconds without input.
 
 Limits:
 
 - SIGKILL to the parent can't be guarded against. The UI runs on to its end and the console stays without keyboard or text.
 - Only SIGINT, SIGTERM, SIGHUP and SIGQUIT are forwarded.
-- One output, at its preferred mode; no hotplug. `present` waits for its flip, so the UI does nothing else meanwhile. Phase 2's loop changes that.
+- One output, at its preferred mode; no hotplug.
 - virtio-gpu says nothing about tearing or real vertical sync.
 
-## Phase 2: input
+## Phase 2: input. Done in QEMU, not yet on hardware
 
-- Read evdev `InputEvent`s from `/dev/input/event*`; a US keymap is enough.
-- Pointer, touch (type B slots) and keys become `Event`s. Decode in a pure function; fuzz it.
-- One `epoll` loop over input, page-flip events and a timer. No busy waiting.
-- Ctrl-Alt-Fn: `VT_PROCESS`, drop and retake DRM master, full repaint on return.
+Ran in QEMU 8.2 on the same kernel as Phase 1, with `virtio-mouse-pci`, `virtio-tablet-pci`, `virtio-multitouch-pci` and the PC's PS/2 keyboard. `python3 tools/qemu.py` repeats both phases in about a minute:
 
-**Done when** the counter works by mouse, touch and keyboard in QEMU, and switching VTs back and forth 20 times leaves it working.
+- The counter works by mouse, tablet, touch and keyboard. After each, the screen equals the headless render of the same events, apart from the cursor.
+- A second tap on the same spot works, though the kernel then sends no position. Decoding is pure, and fuzzed headless with 3000 random record sequences.
+- One `epoll` loop (`Screen.wait`) covers input, flips, console switches and a timeout. Four idle seconds cost no CPU time and no wake-up.
+- 20 trips to another console and back, half by Ctrl-Alt-Fn and half by `chvt`: the other console shows its text and takes typing, no key typed there reaches the UI, and one Enter counts once after each return.
+- SIGKILL to the UI while another console shows: that one doesn't notice, and the UI's own comes back as text.
+
+**Still to do: a real mouse, touchscreen and keyboard, and switching to a console that runs X or Wayland.**
+
+Limits:
+
+- Devices are found at the start and after each console switch. One plugged in later waits for the next switch.
+- Touchpads don't move the pointer; their buttons click. Mice have no acceleration, and there is no wheel or right button.
+- One finger at a time. The single-touch panel path is only tested headless.
+- US keymap only. Caps Lock starts off whatever its light says, and arrow, Backspace and similar keys send nothing until Phase 3 needs them.
 
 ## Phase 3: eight widgets
 

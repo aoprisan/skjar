@@ -1,0 +1,224 @@
+/// Turns the kernel's raw input records into `Event`s. Pure: no device, no clock. Any sequence of
+/// records, however broken, must neither trap nor put the pointer off the screen; the tests fuzz it.
+namespace skjar
+
+/// How a device's absolute positions are meant.
+@derive(Copy, Eq, Show)
+pub enum Pointing {
+    /// It has none, or they mean something else, as on a touchpad.
+    None
+    /// A multi-touch screen: contacts in numbered slots ("type B").
+    Touch
+    /// A single-touch screen, with `BTN_TOUCH` for contact.
+    Panel
+    /// A pointer that knows where it is, such as a virtual machine's.
+    Tablet
+}
+
+@derive(Copy, Eq, Show) pub struct Axis { pub min: i32 = 0, pub max: i32 = 0 }
+
+/// Device units to pixels. Values outside the range the device announced are cut to it.
+pub fn Axis.scale(a: Axis, v: i32, extent: i64) -> i64 {
+    let span = a.max.to_i64() - a.min.to_i64()
+    if span <= 0 || extent <= 1 { return 0 }
+    let off = std.num.clamp(v.to_i64() - a.min.to_i64(), 0, span)
+    (off * (extent - 1) + span / 2) / span
+}
+
+priv const LSHIFT: u8 = 1
+priv const RSHIFT: u8 = 2
+priv const LCTRL: u8 = 4
+priv const RCTRL: u8 = 8
+priv const LALT: u8 = 16
+priv const RALT: u8 = 32
+
+/// What all devices share: one pointer and one set of modifier keys.
+@derive(Copy, Eq, Show)
+pub struct Seat {
+    pub w: i64, pub h: i64, pub x: i64, pub y: i64
+    /// Something that needs a cursor moved last, rather than a finger.
+    pub cursor: bool = false
+    /// Ctrl-Alt-Fn asked for this console. Whoever acts on it clears it.
+    pub vt: Option<u8> = .None
+    priv mods: u8 = 0, priv caps: bool = false
+}
+
+pub fn Seat.new(w: i64, h: i64) -> Seat { Seat { w, h, x: w / 2, y: h / 2 } }
+
+/// Forgets held keys: their release may never arrive, as when another console got it.
+pub fn Seat.let_go(mut s: Seat) { s.mods = 0; s.vt = .None }
+
+priv fn Seat.held(s: Seat, either: u8) -> bool { s.mods & either != 0 }
+
+priv fn Seat.point(mut s: Seat, x: i64, y: i64) {
+    s.x = std.num.clamp(x, 0, std.num.max(s.w - 1, 0))
+    s.y = std.num.clamp(y, 0, std.num.max(s.h - 1, 0))
+}
+
+/// Contacts tracked per device. More fingers than that are ignored.
+pub const SLOTS: u64 = 64
+
+/// One device's half-read packet. The kernel sends changes only, up to a `SYN_REPORT`.
+@derive(Copy, Eq, Show)
+pub struct Decoder {
+    pub how: Pointing, pub ax: Axis, pub ay: Axis
+    /// Set after the kernel dropped records: refill `x`, `y` and `slot` from the device.
+    pub stale: bool = false
+    /// Last position in each slot. A new contact at the same x as the slot's last one sends no x,
+    /// so these outlive the contact. Devices without slots use the first.
+    pub x: [i32; 64] = [0; 64], pub y: [i32; 64] = [0; 64]
+    pub slot: i32 = 0
+    /// The slot of the finger that acts as the pointer. Others are ignored until it lifts.
+    priv finger: Option<u64> = .None
+    priv dx: i64 = 0, priv dy: i64 = 0, priv moved: bool = false
+    priv starts: bool = false, priv ends: bool = false, priv down: bool = false
+    priv skipping: bool = false
+}
+
+/// Takes one record. Finished events go to `out`; positions and modifiers go to the seat.
+pub fn Decoder.feed(mut d: Decoder, mut s: Seat, e: InputEvent, mut out: Vec<Event>) {
+    if d.skipping {
+        // Everything up to the next SYN_REPORT is part of what was lost.
+        if e.kind == 0 && e.code == 0 { d.skipping = false; d.stale = true }
+        return
+    }
+    match e.kind {
+        0 => {
+            if e.code == 0 { d.flush(mut s, mut out) }
+            if e.code == 3 { // SYN_DROPPED: a press under way is forgotten, not clicked
+                d = Decoder { how: d.how, ax: d.ax, ay: d.ay, x: d.x, y: d.y, slot: d.slot, skipping: true }
+                s.let_go()
+            }
+        }
+        1 => {
+            if e.code < 256 { key(mut s, e.code, e.value, mut out) }
+            let presses = e.code == 0x110 || (e.code == 0x14a && (d.how == .Panel || d.how == .Tablet))
+            if presses && e.value == 1 { d.starts = true }
+            if presses && e.value == 0 { d.ends = true }
+        }
+        2 => {
+            if e.code == 0 { d.dx += e.value.to_i64() }
+            if e.code == 1 { d.dy += e.value.to_i64() }
+        }
+        3 => d.absolute(e.code, e.value)
+        _ => {}
+    }
+}
+
+priv fn Decoder.absolute(mut d: Decoder, code: u16, v: i32) {
+    if d.how == .Panel || d.how == .Tablet {
+        if code == 0 { d.x[0] = v; d.moved = true }
+        if code == 1 { d.y[0] = v; d.moved = true }
+    }
+    if d.how != .Touch { return }
+    if code == 0x2f { d.slot = v }
+    if d.slot < 0 || d.slot >= SLOTS.to_i32() { return }
+    let at = d.slot.to_u64()
+    match code {
+        0x35 => d.x[at] = v
+        0x36 => d.y[at] = v
+        0x39 => {
+            let ours = d.finger == .Some(at)
+            if v < 0 {
+                if ours { d.ends = true }
+            } else if d.finger.is_none() || (ours && d.ends) {
+                d.finger = .Some(at)
+                d.starts = true
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A packet is complete: move, then press or release where that ended.
+priv fn Decoder.flush(mut d: Decoder, mut s: Seat, mut out: Vec<Event>) {
+    if d.dx != 0 || d.dy != 0 {
+        s.point(s.x + d.dx, s.y + d.dy)
+        s.cursor = true
+        d.dx = 0
+        d.dy = 0
+    }
+    let at: Option<u64> = if d.how == .Touch { d.finger } else if d.moved { .Some(0) } else { .None }
+    if at is .Some(i) {
+        s.point(d.ax.scale(d.x[i], s.w), d.ay.scale(d.y[i], s.h))
+        s.cursor = d.how == .Tablet
+    }
+    d.moved = false
+    // A finger replaced within one packet ends before it starts; a tap within one starts first.
+    if d.ends && d.down { d.lift(s, mut out); d.ends = false }
+    if d.starts && !d.down {
+        out.push(.Down { x: s.x, y: s.y })
+        d.down = true
+    }
+    if d.ends && d.down { d.lift(s, mut out) }
+    d.starts = false
+    d.ends = false
+    if !d.down { d.finger = .None }
+}
+
+priv fn Decoder.lift(mut d: Decoder, s: Seat, mut out: Vec<Event>) {
+    out.push(.Up { x: s.x, y: s.y })
+    d.down = false
+}
+
+/// `value`: 0 released, 1 pressed, 2 repeated because it is held.
+priv fn key(mut s: Seat, code: u16, value: i32, mut out: Vec<Event>) {
+    let bit: u8 = match code { 42 => LSHIFT, 54 => RSHIFT, 29 => LCTRL, 97 => RCTRL, 56 => LALT, 100 => RALT, _ => 0 }
+    if bit != 0 {
+        if value == 0 { s.mods = s.mods & ~bit } else { s.mods = s.mods | bit }
+        return
+    }
+    if value != 1 && value != 2 { return }
+    let again = value == 2
+    let ctrl = s.held(LCTRL | RCTRL)
+    let alt = s.held(LALT | RALT)
+    let f: u16 = match code { c if c >= 59 && c <= 68 => c - 58, 87 => 11, 88 => 12, _ => 0 }
+    if f != 0 {
+        if ctrl && alt && !again { s.vt = .Some(f.to_u8()) }
+        return
+    }
+    if ctrl || alt { return }
+    let shift = s.held(LSHIFT | RSHIFT)
+    match code {
+        1 => if !again { out.push(.Escape) }
+        15 => out.push(if shift { .BackTab } else { .Tab })
+        28 => if !again { out.push(.Activate) }
+        96 => if !again { out.push(.Activate) }
+        58 => if !again { s.caps = !s.caps }
+        _ => if us_key(code, shift, s.caps) is .Some(c) { out.push(.Char { c, again }) }
+    }
+}
+
+priv struct Row { from: u16, plain: str, shifted: str }
+
+/// The character a key types on a US keyboard, by evdev code. Caps Lock touches letters only.
+priv fn us_key(code: u16, shift: bool, caps: bool) -> Option<u32> {
+    let rows = [
+        Row { from: 2, plain: "1234567890-=", shifted: r"!@#$%^&*()_+" }
+        Row { from: 16, plain: "qwertyuiop[]", shifted: r"QWERTYUIOP{}" }
+        Row { from: 30, plain: "asdfghjkl;'`", shifted: r#"ASDFGHJKL:"~"# }
+        Row { from: 43, plain: r"\zxcvbnm,./", shifted: "|ZXCVBNM<>?" }
+        Row { from: 55, plain: "*", shifted: "*" }
+        Row { from: 57, plain: " ", shifted: " " }
+        Row { from: 71, plain: "789-456+1230.", shifted: "789-456+1230." }
+        Row { from: 98, plain: "/", shifted: "/" }
+    ]
+    for r in rows {
+        if code < r.from || code.to_u64() - r.from.to_u64() >= r.plain.len() { continue }
+        let i = code.to_u64() - r.from.to_u64()
+        let plain = r.plain.byte(i)
+        let up = if caps && plain >= 97 && plain <= 122 { !shift } else { shift }
+        return .Some(if up { r.shifted.byte(i).to_u32() } else { plain.to_u32() })
+    }
+    .None
+}
+
+/// The records in what a device's `read` returned. The kernel never splits one; a rest is dropped.
+pub fn records(raw: [u8]) -> Vec<InputEvent> {
+    let out: Vec<InputEvent> = Vec.with_capacity<InputEvent>(raw.len() / 24)
+    for i in 0..raw.len() / 24 {
+        let words = le32(raw, i * 24 + 16)
+        out.push(InputEvent { kind: words.to_u16(), code: (words >> 16).to_u16(), value: le32(raw, i * 24 + 20).to_i32() })
+    }
+    out
+}

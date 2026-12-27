@@ -21,6 +21,17 @@ pub const KDSETMODE: u64 = 0x4b3a
 pub const KDGETMODE: u64 = 0x4b3b
 pub const KDGKBMODE: u64 = 0x4b44
 pub const KDSKBMODE: u64 = 0x4b45
+pub const VT_GETMODE: u64 = 0x5601
+pub const VT_SETMODE: u64 = 0x5602
+pub const VT_RELDISP: u64 = 0x5605
+pub const VT_ACTIVATE: u64 = 0x5606
+pub const VT_PROCESS: u8 = 1
+pub const VT_ACKACQ: u64 = 2
+pub const EVIOCGPROP: u64 = 0x8060_4509
+pub const EVIOCGBIT_KEY: u64 = 0x8060_4521
+pub const EVIOCGMTSLOTS: u64 = 0x8104_450a
+/// Add the axis number.
+pub const EVIOCGABS: u64 = 0x8018_4540
 pub const KD_GRAPHICS: u64 = 1
 pub const K_OFF: u64 = 4
 pub const POLLIN: i16 = 1
@@ -95,6 +106,22 @@ pub struct PollPair { pub a: PollFd = PollFd {}, pub b: PollFd = PollFd {} }
 @repr(C) @derive(Copy, Eq, Show)
 pub struct InputEvent { pub sec: i64 = 0, pub usec: i64 = 0, pub kind: u16 = 0, pub code: u16 = 0, pub value: i32 = 0 }
 
+@repr(C) @derive(Copy, Eq, Show)
+pub struct AbsInfo { pub value: i32 = 0, pub min: i32 = 0, pub max: i32 = 0, pub fuzz: i32 = 0, pub flat: i32 = 0, pub res: i32 = 0 }
+
+/// One bit per key code or device property.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Bits { pub b: [u8; 96] = [0; 96] }
+
+pub fn Bits.has(b: Bits, n: u64) -> bool { n / 8 < 96 && (b.b[n / 8] >> (n % 8).to_u8()) & 1 == 1 }
+
+/// One axis of every contact slot.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct MtSlots { pub code: u32 = 0, pub values: [i32; 64] = [0; 64] }
+
+@repr(C) @derive(Copy, Eq, Show)
+pub struct VtMode { pub mode: u8 = 0, pub waitv: u8 = 0, pub leave: i16 = 0, pub enter: i16 = 0, pub unused: i16 = 0 }
+
 /// The kernel's `struct termios` (not glibc's larger one).
 @repr(C) @derive(Copy, Eq, Show)
 pub struct Termios {
@@ -122,5 +149,9 @@ pub shareable extern service Kernel {
     fn fb_cmd(fd: i32, req: u64, ...mut a: FbCmd) -> i32 fails { std.os.Errno } = "ioctl"
     fn termios(fd: i32, req: u64, ...mut a: Termios) -> i32 fails { std.os.Errno } = "ioctl"
     fn word(fd: i32, req: u64, ...mut a: Word) -> i32 fails { std.os.Errno } = "ioctl"
+    fn vt_mode(fd: i32, req: u64, ...mut a: VtMode) -> i32 fails { std.os.Errno } = "ioctl"
+    fn abs_info(fd: i32, req: u64, ...mut a: AbsInfo) -> i32 fails { std.os.Errno } = "ioctl"
+    fn bits(fd: i32, req: u64, ...mut a: Bits) -> i32 fails { std.os.Errno } = "ioctl"
+    fn mt_slots(fd: i32, req: u64, ...mut a: MtSlots) -> i32 fails { std.os.Errno } = "ioctl"
     fn value(fd: i32, req: u64, ...v: u64) -> i32 fails { std.os.Errno } = "ioctl"
 }

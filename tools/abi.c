@@ -27,6 +27,10 @@ int main(void) {
   N(VT_GETSTATE); N(VT_ACTIVATE); N(VT_WAITACTIVE); N(VT_SETMODE); N(VT_RELDISP);
   N(KD_GRAPHICS); N(K_OFF); N(POLLIN); N(SYS_pidfd_open);
   N(DRM_MODE_PAGE_FLIP_EVENT); N(DRM_EVENT_FLIP_COMPLETE); N(DRM_MODE_TYPE_PREFERRED);
+  N(VT_GETMODE); N(VT_PROCESS); N(VT_ACKACQ);
+  N(EVIOCGPROP(96)); N(EVIOCGBIT(EV_KEY, 96)); N(EVIOCGMTSLOTS(260));
+  N(INPUT_PROP_POINTER); N(INPUT_PROP_DIRECT); N(BTN_LEFT); N(BTN_TOUCH); N(BTN_TOOL_FINGER);
+  N(ABS_MT_SLOT); N(ABS_MT_POSITION_X); N(ABS_MT_POSITION_Y); N(ABS_MT_TRACKING_ID);
   N(TCGETS); N(TCSETS);
   S(drm_mode_card_res); O(drm_mode_card_res, connector_id_ptr); O(drm_mode_card_res, count_fbs); O(drm_mode_card_res, max_height);
   S(drm_mode_modeinfo); O(drm_mode_modeinfo, vrefresh); O(drm_mode_modeinfo, name);

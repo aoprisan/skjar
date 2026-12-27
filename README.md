@@ -5,7 +5,7 @@ A small, Linux-only sibling of [fbui](https://github.com/aoprisan/fbui).
 
 ![The counter app](docs/counter.png)
 
-**Status: Phase 1.** The counter runs on a DRM display in QEMU, and the text console survives a crash. It has not run on real hardware yet, and there is no input: the counter plays a script. See `PLAN.md`.
+**Status: Phase 2.** The counter runs on a DRM display in QEMU by mouse, touch and keyboard, switches consoles, and gives the text console back after a crash. It has not run on real hardware yet. See `PLAN.md`.
 
 ```blood
 fn draw(s: State, mut v: skjar.View<Msg>) {
@@ -25,7 +25,7 @@ blood build outputs.main -o out/outputs && ./out/outputs            # lists disp
 blood build crashcheck.main -o out/crashcheck && ./out/crashcheck   # console survives a crash
 ```
 
-On a text console, as root or in the `video` group, `./out/counter --screen` draws on the display for about 12 seconds. The keyboard is off meanwhile, so keep SSH open the first time.
+On a text console, as root (or in the `video` and `input` groups, which is untested), `./out/counter --screen` runs on the display. Escape ends it, and so do 60 seconds without input. Keep SSH open the first time: the keyboard belongs to the UI while it runs.
 
 `python3 tools/qemu.py` checks all that in QEMU, without touching your display. Its header lists what it needs.
 

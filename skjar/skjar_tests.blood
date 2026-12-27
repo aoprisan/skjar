@@ -38,6 +38,10 @@ test "abi sizes match tools/abi.c" {
     assert std.mem.size_of<PollFd>() == 8
     assert std.mem.size_of<PollPair>() == 16
     assert std.mem.size_of<InputEvent>() == 24
+    assert std.mem.size_of<AbsInfo>() == 24
+    assert std.mem.size_of<Bits>() == 96
+    assert std.mem.size_of<MtSlots>() == 260
+    assert std.mem.size_of<VtMode>() == 8
     assert std.mem.size_of<Termios>() == 36
 }
 
@@ -99,6 +103,19 @@ test "tab walks and wraps; activate fires the focused node" {
         assert u.event(.Activate) is .Some(.Flip)
         let _ = u.event(.Tab)
         assert u.event(.Activate) is .Some(.Dec)
+    }
+}
+
+test "backtab walks back; space activates once, however long it is held" {
+    provide { std.sys.SystemFs } {
+        let u = Ui.new<Msg>(320, 200, inter()?)
+        let _ = frame(mut u, State {})
+        let _ = u.event(.BackTab)
+        assert u.event(.Char { c: 32, again: false }) is .Some(.Flip)
+        assert u.event(.Char { c: 32, again: true }) is .None
+        assert u.event(.Char { c: 97, again: false }) is .None
+        let _ = u.event(.BackTab)
+        assert u.event(.Activate) is .Some(.Inc)
     }
 }
 
@@ -224,6 +241,6 @@ test "an unplugged card path fails with a message" {
             .Ok(d) => { d.close(); assert false; return }
             .Err(e) => e
         }
-        assert e == DrmError { what: .Open, code: 2 }
+        assert e == ScreenError { what: .Open, code: 2 }
     }
 }

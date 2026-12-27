@@ -1,8 +1,9 @@
-/// Plays a few events, since there is no input yet.
+/// `counter --screen [CARD [TTY [SECONDS]]]` runs on the display: mouse, touch, Tab, Enter and Space
+/// work, Ctrl-Alt-Fn switches consoles, and Escape ends it. So do SECONDS (60) without input, in case
+/// none of your devices work; 0 means never. Run it from a text console.
 ///
-/// `counter [WIDTH HEIGHT]` draws headless and writes `counter.png`.
-/// `counter --screen [CARD [TTY [SECONDS]]]` draws on the display, then holds the last frame for
-/// SECONDS (10). Run it from a text console: it turns that console's keyboard off until it ends.
+/// `counter [WIDTH HEIGHT [EVENT...]]` draws headless and writes `counter.png`. An EVENT is `tab`,
+/// `backtab`, `enter`, or `X,Y` for a tap.
 namespace counter
 
 @derive(Copy, Eq) enum Msg { Inc, Dec, Dark }
@@ -52,11 +53,22 @@ fn step(mut u: skjar.Ui<Msg>, mut s: State, e: skjar.Event) -> skjar.IRect {
     show(mut u, s)
 }
 
-fn headless(w: u64, h: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+fn event_of(word: str) -> Vec<skjar.Event> fails { Fault } {
+    if word == "tab" { return [.Tab] }
+    if word == "backtab" { return [.BackTab] }
+    if word == "enter" { return [.Activate] }
+    let xy = word.split(",")
+    if xy.len() != 2 { fail Fault { msg: "$word is not an event" } }
+    let x = number(xy[0])?.to_i64()
+    let y = number(xy[1])?.to_i64()
+    [.Down { x, y }, .Up { x, y }]
+}
+
+fn headless(w: u64, h: u64, events: [skjar.Event]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let u = new_ui(w, h)?
     let s = State {}
     let _ = show(mut u, s)
-    for e in SCRIPT {
+    for e in events {
         let d = step(mut u, mut s, e)
         std.sys.Stdio.eprintln("$e: damage ${d.w}x${d.h}")
     }
@@ -71,7 +83,7 @@ fn guarded(args: Vec<str>) -> u8
 {
     let card = if args.len() > 0 { args[0].clone() } else { "/dev/dri/card0" }
     let path = if args.len() > 1 { args[1].clone() } else { "/dev/tty" }
-    let hold = if args.len() > 2 { args[2].clone() } else { "10" }
+    let hold = if args.len() > 2 { args[2].clone() } else { "60" }
     let tty = std.os.Libc.open(path, 0x80102, 0) catch { std.os.Errno { code } => fail Fault { msg: "can't open $path (errno $code)" } }
     let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail Fault { msg: "can't find my own program" } }
     let cmd = std.sys.command(me)
@@ -83,34 +95,50 @@ fn guarded(args: Vec<str>) -> u8
     match end.exit { .Code { code } => code, _ => 1 }
 }
 
-fn child(card: str, path: str, hold: i64)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+fn child(card: str, path: str, patience: u64)
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
     fails { Fault }
 {
     let tty = std.os.Libc.open(path, 0x80102, 0) catch { std.os.Errno { code } => fail Fault { msg: "can't open $path (errno $code)" } }
-    skjar.seize(tty) catch { std.os.Errno { code } => fail Fault { msg: "$path is not a text console I may take (errno $code)" } }
-    let d = skjar.Display.open(card) catch { e => fail Fault { msg: e.message() } }
-    let played = try play(mut d, hold)
-    d.close()
-    (move played)?
+    let u = new_ui(1, 1)?
+    let screen = skjar.Screen.open(card, tty) catch { e => fail Fault { msg: e.message() } }
+    u.resize(screen.width(), screen.height())
+    let ran = try run(mut screen, mut u, patience * 1_000_000_000)
+    screen.close()
+    if ran is .Err(e) { fail Fault { msg: e.message() } }
 }
 
-fn play(mut d: skjar.Display, hold: i64)
-    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
-    fails { Fault }
+fn run(mut screen: skjar.Screen, mut u: skjar.Ui<Msg>, patience_ns: u64)
+    needs { skjar.Kernel, std.os.Libc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Signals }
+    fails { skjar.ScreenError }
 {
-    let u = new_ui(d.width(), d.height())?
     let s = State {}
-    let first = show(mut u, s)
-    d.present(u.surface, first) catch { e => fail Fault { msg: e.message() } }
-    for e in SCRIPT {
-        std.sys.Clock.sleep(std.time.millis(200))
-        let area = step(mut u, mut s, e)
-        d.present(u.surface, area) catch { e => fail Fault { msg: e.message() } }
-        std.sys.Stdio.eprintln("$e: damage ${area.w}x${area.h}, on screen")
+    let last = std.sys.Clock.now()
+    let told = false
+    loop {
+        if screen.is_ready() {
+            let damage = show(mut u, s)
+            screen.show(mut u.surface, damage)?
+            if !told { std.sys.Stdio.eprintln("counter: running"); told = true }
+        }
+        let idle = std.sys.Clock.now() - last
+        if patience_ns > 0 && idle >= patience_ns && !screen.is_away() {
+            std.sys.Stdio.eprintln("counter: no input, ending")
+            return
+        }
+        let left: Option<u64> = if patience_ns == 0 || screen.is_away() { .None } else { .Some(patience_ns - idle) }
+        let was_away = screen.is_away()
+        let seat = screen.seat
+        let events = screen.wait(left)?
+        if was_away || screen.seat != seat || !events.is_empty() { last = std.sys.Clock.now() }
+        for e in events {
+            if e == .Escape { return }
+            if u.event(e) is .Some(m) {
+                update(mut s, m)
+                std.sys.Stdio.eprintln("counter: n ${s.n}, dim ${s.dim}")
+            }
+        }
     }
-    std.sys.Stdio.eprintln("counter: holding for $hold s")
-    std.sys.Clock.sleep(std.time.seconds(hold))
 }
 
 fn number(s: str) -> u64 fails { Fault } {
@@ -121,14 +149,19 @@ pub fn main() -> u8 {
     provide { std.sys.Host, skjar.Kernel, std.os.Libc, std.Unsafe } {
         let args = std.os.args()
         try {
-            if args.is_empty() { headless(560, 220)?; return 0 }
+            if args.is_empty() { headless(560, 220, SCRIPT)?; return 0 }
             if args[0] == "--screen" && args.len() <= 4 {
                 if args.len() == 4 { let _ = number(args[3])? }
                 return guarded(args.slice(1, args.len()))?
             }
-            if args[0] == "--child" && args.len() == 4 { child(args[1], args[2], number(args[3])?.to_i64())?; return 0 }
-            if args.len() == 2 { headless(number(args[0])?, number(args[1])?)?; return 0 }
-            fail Fault { msg: "usage: counter [WIDTH HEIGHT] | counter --screen [CARD [TTY [SECONDS]]]" }
+            if args[0] == "--child" && args.len() == 4 { child(args[1], args[2], number(args[3])?)?; return 0 }
+            if args.len() >= 2 && !args[0].starts_with("--") {
+                let events: Vec<skjar.Event> = []
+                for a in args.slice(2, args.len()) { events.append_copy(event_of(a)?) }
+                headless(number(args[0])?, number(args[1])?, events)?
+                return 0
+            }
+            fail Fault { msg: "usage: counter [WIDTH HEIGHT [EVENT...]] | counter --screen [CARD [TTY [SECONDS]]]" }
         } catch {
             Fault { msg } => { std.sys.Stdio.eprintln("counter: $msg"); 1 }
         }

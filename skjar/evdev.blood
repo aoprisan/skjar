@@ -1,0 +1,74 @@
+/// The input devices under `/dev/input`, each with its decoder.
+namespace skjar
+
+pub struct Device { pub fd: i32, pub decoder: Decoder }
+
+/// Opens every device this process may read. Reading needs root or the `input` group.
+pub fn Device.open_all() -> Vec<Device> needs { Kernel, std.os.Libc, std.sys.Fs } {
+    let out: Vec<Device> = []
+    let names = std.sys.Fs.list("/dev/input") catch { std.sys.IoError { .. } => [] }
+    for n in names {
+        if !n.name.starts_with("event") { continue }
+        let fd = std.os.Libc.open("/dev/input/${n.name}", 0x80800, 0) catch { std.os.Errno { .. } => continue }
+        let d = Device { fd, decoder: ask_decoder(fd) }
+        d.sync()
+        out.push(move d)
+    }
+    out
+}
+
+priv fn axis(fd: i32, n: u64) -> Option<Axis> needs { Kernel } {
+    let a = AbsInfo {}
+    let ok = (try Kernel.abs_info(fd, EVIOCGABS + n, mut a)).is_ok()
+    // A device without this axis answers all zeros.
+    if ok && a.max > a.min { .Some(Axis { min: a.min, max: a.max }) } else { .None }
+}
+
+priv fn ask_decoder(fd: i32) -> Decoder needs { Kernel } {
+    let keys = Bits {}
+    let props = Bits {}
+    let _ = (try Kernel.bits(fd, EVIOCGBIT_KEY, mut keys)).is_ok()
+    let _ = (try Kernel.bits(fd, EVIOCGPROP, mut props)).is_ok()
+    let direct = props.has(1)
+    // BTN_TOOL_FINGER without "direct" is a touchpad: its positions aren't places on the screen.
+    if keys.has(0x145) && !direct { return Decoder { how: .None, ax: Axis {}, ay: Axis {} } }
+    if direct && axis(fd, 0x35) is .Some(ax) && axis(fd, 0x36) is .Some(ay) { return Decoder { how: .Touch, ax, ay } }
+    if axis(fd, 0) is .Some(ax) && axis(fd, 1) is .Some(ay) {
+        if keys.has(0x110) && !direct { return Decoder { how: .Tablet, ax, ay } }
+        if keys.has(0x14a) { return Decoder { how: .Panel, ax, ay } }
+    }
+    Decoder { how: .None, ax: Axis {}, ay: Axis {} }
+}
+
+/// Fills in the positions the kernel won't repeat because they haven't changed.
+pub fn Device.sync(mut d: Device) needs { Kernel } {
+    d.decoder.stale = false
+    let a = AbsInfo {}
+    if d.decoder.how == .Touch {
+        let xs = MtSlots { code: 0x35 }
+        let ys = MtSlots { code: 0x36 }
+        if (try Kernel.mt_slots(d.fd, EVIOCGMTSLOTS, mut xs)).is_ok() { d.decoder.x = xs.values }
+        if (try Kernel.mt_slots(d.fd, EVIOCGMTSLOTS, mut ys)).is_ok() { d.decoder.y = ys.values }
+        if (try Kernel.abs_info(d.fd, EVIOCGABS + 0x2f, mut a)).is_ok() { d.decoder.slot = a.value }
+    } else if d.decoder.how != .None {
+        if (try Kernel.abs_info(d.fd, EVIOCGABS, mut a)).is_ok() { d.decoder.x[0] = a.value }
+        if (try Kernel.abs_info(d.fd, EVIOCGABS + 1, mut a)).is_ok() { d.decoder.y[0] = a.value }
+    }
+}
+
+/// Decodes everything waiting. `false` once the device is gone.
+pub fn Device.read(mut d: Device, mut s: Seat, mut out: Vec<Event>) -> bool needs { Kernel, std.os.Libc } {
+    let raw: [u8; 1536] = [0; 1536]
+    loop {
+        let n = std.os.Libc.read(d.fd, mut raw) catch {
+            std.os.Errno { code } => { if code == 4 { continue }; return code == 11 }
+        }
+        if n <= 0 { return false }
+        for e in records(raw[0..n.to_u64()]) { d.decoder.feed(mut s, e, mut out) }
+        if d.decoder.stale { d.sync() }
+    }
+}
+
+pub fn Device.close(d: Device) needs { Kernel } {
+    let _ = Kernel.close(d.fd) catch { std.os.Errno { .. } => 0 }
+}

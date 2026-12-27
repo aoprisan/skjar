@@ -4,26 +4,34 @@
 namespace skjar
 
 @derive(Copy, Eq, Show)
-pub struct Saved { pub term: Option<Termios>, pub kd: Option<i32>, pub kb: Option<i32> }
+pub struct Saved { pub term: Option<Termios>, pub kd: Option<i32>, pub kb: Option<i32>, pub vt: Option<VtMode> }
 
-/// What the console looks like now. A pty or serial line has no `kd` or `kb` mode: `.None`.
+/// What the console looks like now. A pty or serial line has no `kd`, `kb` or `vt` mode: `.None`.
 pub fn Saved.take(fd: i32) -> Saved needs { Kernel } {
     let t = Termios {}
     let kd = Word {}
     let kb = Word {}
+    let vt = VtMode {}
     let term_ok = (try Kernel.termios(fd, TCGETS, mut t)).is_ok()
     let kd_ok = (try Kernel.word(fd, KDGETMODE, mut kd)).is_ok()
     let kb_ok = (try Kernel.word(fd, KDGKBMODE, mut kb)).is_ok()
+    let vt_ok = (try Kernel.vt_mode(fd, VT_GETMODE, mut vt)).is_ok()
     Saved {
         term: if term_ok { .Some(t) } else { .None }
         kd: if kd_ok { .Some(kd.v) } else { .None }
         kb: if kb_ok { .Some(kb.v) } else { .None }
+        vt: if vt_ok { .Some(vt) } else { .None }
     }
 }
 
 /// Puts everything back. Tries every part even if one fails; `false` if any did.
 pub fn Saved.restore(s: Saved, fd: i32) -> bool needs { Kernel } {
     let ok = true
+    // First, or a switch the dead UI never answered would still be waiting for it.
+    if s.vt is .Some(v) {
+        let vt = v
+        ok = (try Kernel.vt_mode(fd, VT_SETMODE, mut vt)).is_ok()
+    }
     if s.kd is .Some(v) { ok = (try Kernel.value(fd, KDSETMODE, v.to_u64())).is_ok() && ok }
     if s.kb is .Some(v) { ok = (try Kernel.value(fd, KDSKBMODE, v.to_u64())).is_ok() && ok }
     if s.term is .Some(v) {
@@ -35,9 +43,13 @@ pub fn Saved.restore(s: Saved, fd: i32) -> bool needs { Kernel } {
 
 /// Stops the kernel drawing text over the UI and typing into the shell under it. Only for the child
 /// of `supervise`: with the keyboard off, nothing but the parent can give the console back.
+/// From here on the kernel asks before switching consoles: SIGUSR1 to leave, SIGUSR2 on return. The
+/// caller must already be watching both, since unwatched they end the process.
 pub fn seize(fd: i32) needs { Kernel } fails { std.os.Errno } {
     let _ = Kernel.value(fd, KDSETMODE, KD_GRAPHICS)?
     let _ = Kernel.value(fd, KDSKBMODE, K_OFF)?
+    let ask = VtMode { mode: VT_PROCESS, leave: 10, enter: 12 }
+    let _ = Kernel.vt_mode(fd, VT_SETMODE, mut ask)?
 }
 
 /// `told` is the signal that asked the parent to stop, if one did.

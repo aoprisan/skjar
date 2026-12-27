@@ -1,0 +1,52 @@
+/// The mouse cursor, drawn into the shadow surface just for the copy-out and taken off again, so
+/// the UI never sees it and any display can show it.
+namespace skjar
+
+/// `#` outline, `.` fill.
+priv const ARROW: [str; 19] = [
+    "#           "
+    "##          "
+    "#.#         "
+    "#..#        "
+    "#...#       "
+    "#....#      "
+    "#.....#     "
+    "#......#    "
+    "#.......#   "
+    "#........#  "
+    "#.........# "
+    "#......#####"
+    "#...#..#    "
+    "#..##..#    "
+    "#.#  #..#   "
+    "##   #..#   "
+    "#     #..#  "
+    "      #..#  "
+    "       ##   "
+]
+
+pub fn cursor_box(x: i64, y: i64) -> IRect { IRect { x, y, w: 12, h: 19 } }
+
+/// Pixels the cursor covered.
+pub struct Under { priv at: IRect, priv px: Vec<u32> }
+
+pub fn Surface.stamp(mut s: Surface, x: i64, y: i64) -> Under {
+    let at = cursor_box(x, y).clip(s.bounds())
+    let px: Vec<u32> = []
+    for j in 0..at.h.to_u64() {
+        for i in 0..at.w.to_u64() {
+            let p = (at.y.to_u64() + j) * s.w + at.x.to_u64() + i
+            px.push(s.px[p])
+            // The box is cut on the right and bottom only: a pointer is never off the screen.
+            match ARROW[j].byte(i) { 35 => s.px[p] = 0x000000, 46 => s.px[p] = 0xffffff, _ => {} }
+        }
+    }
+    Under { at, px: move px }
+}
+
+pub fn Surface.unstamp(mut s: Surface, move u: Under) {
+    let w = u.at.w.to_u64()
+    for i in 0..u.px.len() {
+        s.px[(u.at.y.to_u64() + i / w) * s.w + u.at.x.to_u64() + i % w] = u.px[i]
+    }
+}
