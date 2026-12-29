@@ -144,7 +144,7 @@ pub fn View.check<Msg>(mut v: View<Msg>, key: str, text: str, on: bool, move msg
 
 /// A checkbox for each item, one under the other, with keys `key/0`, `key/1` and so on. `flip` gets
 /// the index of the one that was used. An item past the end of `on` is off.
-pub fn View.checks<Msg>(mut v: View<Msg>, key: str, items: [str], on: [bool], flip: (u64) -> Msg) {
+pub fn View.checks<Msg: std.Storable>(mut v: View<Msg>, key: str, items: [str], on: [bool], flip: (u64) -> Msg) {
     v.col(key, Box { gap: 10 }) { mut v =>
         for i in 0..items.len() { v.check("$key/$i", items[i], i < on.len() && on[i], flip(i)) }
     }
