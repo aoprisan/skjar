@@ -4,7 +4,7 @@ skjar draws fullscreen UIs directly to a Linux display, in Blood. `PLAN.md` hold
 
 ## Blood
 
-- Pinned to **0.0.26**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.26/share/skill/std.sig`.
+- Pinned to **0.0.27**. Blood is pre-alpha and changes every release: don't write signatures from memory. Look them up with `blood map --sig 'std.sys.*'`, or grep `~/.blood/toolchains/v0.0.27/share/skill/std.sig`.
 - Finish every change with `blood check --all-errors && blood test && blood lint`. Build all seven apps too, one after the other (builds at the same time refuse each other): `blood test` doesn't check `main`. After a change to `drm`, `scanout`, `console`, `evdev`, `input`, `screen`, `fbdev`, `turn` or `host`, also run `python3 tools/qemu.py` (about two minutes; name lanes to run only those).
 - Don't raise the toolchain pin unless asked.
 

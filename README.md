@@ -69,6 +69,6 @@ Write `out/hwtest.iso` to a USB stick with `dd` (this erases the stick) and boot
 
 `python3 tools/qemu.py` checks all that in QEMU, without touching your display. Its header lists what it needs.
 
-Run from the repository root: fonts load from `skjar/fonts/`. Needs Blood 0.0.26 and Clang 16+.
+Run from the repository root: fonts load from `skjar/fonts/`. Needs Blood 0.0.27 and Clang 16+.
 
 MIT OR Apache-2.0. The Inter fonts are under the SIL Open Font License (`skjar/fonts/Inter-LICENSE.txt`).
