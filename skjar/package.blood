@@ -1,7 +1,7 @@
 /// Fullscreen Linux UIs drawn straight to the display: no X11, no Wayland, no C.
 Package {
     name: "skjar"
-    version: "0.1.0"
+    version: "0.1.1"
     deps: [Dep { name: "motion", source: .Blood }]
     test_deps: [Dep { name: "verify", source: .Blood }, Dep { name: "image", source: .Blood }]
     ffi: Ffi { symbols: ["mmap", "munmap", "memcpy", "memfd_create", "ftruncate", "ioctl", "poll", "close", "syscall", "inotify_init1", "inotify_add_watch"] }

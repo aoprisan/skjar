@@ -18,11 +18,11 @@ fn draw(s: State, mut v: skjar.View<Msg>) {
 
 ## Use it in your project
 
-**A preview:** tested headless and in QEMU, never on real hardware, with Blood 0.0.25 only. Names may still change.
+**A preview:** tested headless with Blood 0.0.27 and in QEMU with 0.0.25, never on real hardware. Names may still change.
 
 ```sh
 blood new myapp && cd myapp
-blood pkg add github:aoprisan/skjar@v0.1.0 --path=skjar --allow-ffi --caps=.Clock --caps=.Env --caps=.Fs --caps=.Process
+blood pkg add github:aoprisan/skjar@v0.1.1 --path=skjar --allow-ffi --caps=.Clock --caps=.Env --caps=.Fs --caps=.Process
 ```
 
 Then add `ffi: Ffi {}` to your `package.blood`, copy [`apps/hello/main.blood`](apps/hello/main.blood) over your `main.blood`, and change `namespace hello` to `namespace myapp`. `blood build myapp.main -o app` makes one file that needs no others: the fonts are inside. Run it as root on a text console, and keep SSH open the first time. Escape ends it.
